@@ -1,1 +1,84 @@
-# CipherCartel-Website
+# Cipher Cartel — Official Website
+
+Official website for **Cipher Cartel**, a student-run security collective focused on CTFs, hackathons, and security/engineering projects.
+
+> *Curiosity, in formation.*
+
+---
+
+## Features
+
+- **Multi-view Single Page App** — Hash-routed navigation (`#home`, `#about`, `#events`, `#results`, `#writeups`, `#projects`, `#team`, `#contact`) with responsive desktop and mobile menus.
+- **In-Person Event Timeline (`#events`)** — Scroll-driven 3-item timeline viewport highlighting in-person CTF finishes with animated progress spine and active-node states.
+- **Live CTFtime Sync (`#results`)** — Same-origin `/api/ctftime` endpoint on `server.py` fetches team profile and season results for CTFtime team `445511`, refreshes every 5 minutes while active, caches responses for 5 minutes, and merges live online results with team-submitted in-person entries.
+- **Sortable & Searchable Scoreboard** — Instant filtering and sorting by best place, CTF points, or rating points.
+- **Contact Form (`#contact`)** — Posts to `/api/contact` with validation, rate limiting, honeypot spam filtering, SMTP SSL/STARTTLS email delivery, and a direct-email fallback when SMTP is not configured.
+
+---
+
+## Project Structure
+
+```text
+.
+├── index.html              # Markup for all views and sections
+├── styles.css              # Design tokens, responsive layout, and animations
+├── app.js                  # Routing, timeline scroll animation, CTFtime sync, and contact form
+├── server.py               # Python 3 HTTP server + /api/ctftime and /api/contact endpoints
+├── cipher-cartel-logo.png  # Brand emblem
+└── README.md               # Project documentation
+```
+
+---
+
+## Running Locally
+
+Requires **Python 3.10+** (standard library only, no third-party packages required).
+
+```powershell
+python server.py
+```
+
+Open <http://127.0.0.1:8000/> in your browser.
+
+---
+
+## Contact Form Email Delivery
+
+The contact form posts to `/api/contact`, which forwards submissions to `ciphercartelofficial@gmail.com`. Before starting `server.py`, set these environment variables in your shell (never commit passwords or secrets):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `CC_SMTP_HOST` | `smtp.gmail.com` | SMTP server host |
+| `CC_SMTP_PORT` | `465` | SMTP port (`465` for SSL, otherwise STARTTLS) |
+| `CC_SMTP_USER` | `ciphercartelofficial@gmail.com` | SMTP username |
+| `CC_SMTP_PASSWORD` | *(unset)* | Gmail app password (keep outside source control) |
+
+### Windows PowerShell Example
+
+```powershell
+$env:CC_SMTP_HOST = "smtp.gmail.com"
+$env:CC_SMTP_PORT = "465"
+$env:CC_SMTP_USER = "ciphercartelofficial@gmail.com"
+$appPassword = Read-Host "Gmail app password" -AsSecureString
+$env:CC_SMTP_PASSWORD = [System.Net.NetworkCredential]::new("", $appPassword).Password
+python server.py
+```
+
+Stop the server with `Ctrl+C`, then clear the session variable:
+
+```powershell
+Remove-Item Env:CC_SMTP_PASSWORD
+```
+
+For production, deploy `server.py` alongside the static assets and configure the same environment variables as protected server secrets. A static-only host cannot send email by itself; when SMTP is unconfigured, the form falls back to instructing visitors to email directly.
+
+---
+
+## Connect
+
+- **CTFtime:** <https://ctftime.org/team/445511>
+- **GitHub:** <https://github.com/CIPHER-CARTEL-OFFICIAL>
+- **Discord:** <https://discord.gg/wG39N4SmNM>
+- **Instagram:** <https://www.instagram.com/cipher._.cartel/>
+- **LinkedIn:** <https://www.linkedin.com/company/cipher-cartel/posts/?feedView=all>
+- **Email:** <mailto:ciphercartelofficial@gmail.com>
