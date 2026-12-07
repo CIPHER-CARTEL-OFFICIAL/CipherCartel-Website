@@ -302,8 +302,10 @@ if (resultsTable) {
       note.textContent = `${Number(item.points || 0).toLocaleString()} CTF POINTS · EVENT LEADERBOARD ↗`;
     });
     if (best[0]) {
-      document.querySelector('[data-live-best-place]').textContent = `#${best[0].place}`;
-      document.querySelector('[data-live-best-name]').textContent = `${best[0].title} · CTFtime`;
+      const bestPlace = document.querySelector('[data-live-best-place]');
+      const bestName = document.querySelector('[data-live-best-name]');
+      if (bestPlace) bestPlace.textContent = `#${best[0].place}`;
+      if (bestName) bestName.textContent = `${best[0].title} · CTFtime`;
     }
   }
 
@@ -319,9 +321,9 @@ if (resultsTable) {
       const response = await fetch(`/api/ctftime?year=${year}`, {cache:'no-store'});
       if (!response.ok) throw new Error(`CTFtime sync returned ${response.status}`);
       const data = await response.json();
-      const profile = data.profile?.rating?.[String(year)] || {};
-      const liveRows = (data.results || []).map(makeLiveRow).filter(Boolean);
       if (!Array.isArray(data.results)) throw new Error('CTFtime did not return an event list');
+      const profile = data.profile?.rating?.[String(year)] || {};
+      const liveRows = data.results.map(makeLiveRow).filter(Boolean);
       resultsTable.replaceChildren(...manualRows, ...liveRows);
       resultRows = [...manualRows, ...liveRows];
       setLiveStat('country', profile.country_place, '#');
@@ -359,7 +361,7 @@ if (resultsTable) {
   window.addEventListener('focus', refreshCtfIfStale);
 }
 
-document.querySelector('#contact-form').addEventListener('submit', async event => {
+document.querySelector('#contact-form')?.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const status = form.querySelector('.form-status');
@@ -380,7 +382,10 @@ document.querySelector('#contact-form').addEventListener('submit', async event =
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload)
     });
-    const result = await response.json();
+    let result = {};
+    try {
+      result = await response.json();
+    } catch {}
     if (!response.ok) throw new Error(result.error || 'Message could not be sent.');
     form.reset();
     status.textContent = 'Thanks — your message was sent to Cipher Cartel. We’ll reply to the email you provided.';

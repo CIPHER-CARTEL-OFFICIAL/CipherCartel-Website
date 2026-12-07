@@ -18,6 +18,9 @@ from urllib.request import Request, urlopen
 TEAM_ID = 445511
 CACHE_SECONDS = 300
 CONTACT_TO = "ciphercartelofficial@gmail.com"
+PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png"})
+_CONTROL_CHARS_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _contact_lock = Lock()
 _contact_submissions: dict[str, list[float]] = {}
 _cache: dict[int, tuple[float, dict]] = {}
@@ -26,7 +29,7 @@ _cache_lock = Lock()
 
 def fetch_json(url: str):
     request = Request(url, headers={"User-Agent": "CipherCartelLocalSite/1.0 (team 445511)"})
-    with urlopen(request, timeout=25) as response:
+    with urlopen(request, timeout=6) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -61,7 +64,7 @@ def get_team_results(year: int) -> dict:
         except Exception:
             return {}
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         details = list(pool.map(event_details, dict.fromkeys(row["event_id"] for row in rows)))
     event_info = {str(info.get("id")): info for info in details if info.get("id") is not None}
     for row in rows:
@@ -94,6 +97,7 @@ def send_json_response(
     request_handler.send_header("Content-Type", "application/json; charset=utf-8")
     request_handler.send_header("Content-Length", str(len(body)))
     request_handler.send_header("Cache-Control", cache_control)
+    request_handler.send_header("X-Content-Type-Options", "nosniff")
     request_handler.end_headers()
     request_handler.wfile.write(body)
 
@@ -104,57 +108,98 @@ def handle_ctftime_query(query_string: str) -> tuple[int, dict]:
         query = parse_qs(query_string)
         year = int(query.get("year", [datetime.now().year])[0])
         if year < 2010 or year > datetime.now().year + 1:
-            raise ValueError("Unsupported year")
+            return 400, {"error": "Unsupported year."}
+    except ValueError:
+        return 400, {"error": "Invalid year parameter."}
+    try:
         return 200, get_team_results(year)
-    except (ValueError, URLError, TimeoutError, json.JSONDecodeError) as error:
-        return 502, {"error": str(error)}
+    except (URLError, TimeoutError, json.JSONDecodeError, ValueError):
+        return 502, {"error": "Could not reach CTFtime right now."}
+
+
+def _sanitize_header_field(value: str) -> str:
+    """Reject control characters and CR/LF to prevent email header injection."""
+    if _CONTROL_CHARS_RE.search(value):
+        raise ValueError("Invalid characters in header field")
+    return value
+
+
+def _resolve_client_ip(headers, fallback_ip: str) -> str:
+    """Prefer trusted Vercel edge headers when present; avoid spoofed X-Forwarded-For locally."""
+    vercel_ip = (headers.get("X-Vercel-Forwarded-For") or headers.get("X-Real-IP") or "").split(",")[0].strip()
+    return vercel_ip or fallback_ip or "unknown"
 
 
 def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple[int, dict]:
     """Validate and deliver a contact form submission via configured SMTP."""
     try:
         length = int(headers.get("Content-Length", "0"))
-        if length < 1 or length > 12000:
-            return 413, {"error": "Please keep your message under 8,000 characters."}
-        if not headers.get("Content-Type", "").lower().startswith("application/json"):
-            return 415, {"error": "Unsupported form format."}
+    except ValueError:
+        return 400, {"error": "Invalid content length."}
+    if length < 1 or length > 12000:
+        return 413, {"error": "Please keep your message under 8,000 characters."}
+    if not headers.get("Content-Type", "").lower().startswith("application/json"):
+        return 415, {"error": "Unsupported form format."}
+    try:
         data = json.loads(rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict):
-            return 400, {"error": "Invalid form submission."}
-        # Quietly accept the hidden honeypot field without sending spam.
-        if str(data.get("website", "")).strip():
-            return 200, {"ok": True}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return 400, {"error": "The form data was not valid. Please review it and try again."}
+    if not isinstance(data, dict):
+        return 400, {"error": "Invalid form submission."}
+    # Quietly accept the hidden honeypot field without sending spam.
+    if str(data.get("website", "")).strip():
+        return 200, {"ok": True}
 
-        name = str(data.get("name", "")).strip()
-        reply_email = str(data.get("email", "")).strip()
-        topic = str(data.get("topic", "Joining the team")).strip()
-        message = str(data.get("message", "")).strip()
-        if not name or len(name) > 100:
-            return 400, {"error": "Enter a name up to 100 characters."}
-        if len(reply_email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reply_email):
-            return 400, {"error": "Enter a valid reply email address."}
-        if not topic or len(topic) > 80:
-            return 400, {"error": "Choose a valid message topic."}
-        if not message or len(message) > 8000:
-            return 400, {"error": "Write a message up to 8,000 characters."}
+    try:
+        name = _sanitize_header_field(str(data.get("name", "")).strip())
+        reply_email = _sanitize_header_field(str(data.get("email", "")).strip())
+        topic = _sanitize_header_field(str(data.get("topic", "Joining the team")).strip())
+    except ValueError:
+        return 400, {"error": "Invalid characters in form fields."}
+    message = str(data.get("message", "")).replace("\x00", "").strip()
 
-        forwarded_for = headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        ip = forwarded_for or client_ip or "unknown"
-        now = time.monotonic()
-        with _contact_lock:
-            recent = [stamp for stamp in _contact_submissions.get(ip, []) if now - stamp < 600]
-            if len(recent) >= 5:
-                return 429, {"error": "Please wait a few minutes before sending another message."}
-            recent.append(now)
-            _contact_submissions[ip] = recent
+    if not name or len(name) > 100:
+        return 400, {"error": "Enter a name up to 100 characters."}
+    if len(reply_email) > 254 or not _EMAIL_RE.fullmatch(reply_email):
+        return 400, {"error": "Enter a valid reply email address."}
+    if not topic or len(topic) > 80:
+        return 400, {"error": "Choose a valid message topic."}
+    if not message or len(message) > 8000:
+        return 400, {"error": "Write a message up to 8,000 characters."}
 
-        smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com")
+    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_password = os.environ.get("CC_SMTP_PASSWORD", "")
+    try:
         smtp_port = int(os.environ.get("CC_SMTP_PORT", "465"))
-        smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO)
-        smtp_password = os.environ.get("CC_SMTP_PASSWORD", "")
-        if not smtp_password:
-            return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
+    except ValueError:
+        if log_fn:
+            log_fn("Invalid CC_SMTP_PORT configuration.")
+        return 503, {"error": "Email delivery is temporarily unavailable. Please email us directly at ciphercartelofficial@gmail.com."}
+    if not smtp_password:
+        return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
 
+    ip = _resolve_client_ip(headers, client_ip)
+    now = time.monotonic()
+    with _contact_lock:
+        # Prune expired timestamps across all IPs to prevent unbounded memory growth.
+        stale_ips = []
+        for known_ip, stamps in _contact_submissions.items():
+            active = [stamp for stamp in stamps if now - stamp < 600]
+            if active:
+                _contact_submissions[known_ip] = active
+            else:
+                stale_ips.append(known_ip)
+        for stale_ip in stale_ips:
+            del _contact_submissions[stale_ip]
+
+        recent = _contact_submissions.get(ip, [])
+        if len(recent) >= 5:
+            return 429, {"error": "Please wait a few minutes before sending another message."}
+        recent.append(now)
+        _contact_submissions[ip] = recent
+
+    try:
         mail = EmailMessage()
         mail["From"] = smtp_user
         mail["To"] = CONTACT_TO
@@ -162,32 +207,44 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         mail["Subject"] = f"Cipher Cartel contact — {topic}"
         mail.set_content(f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}")
         if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as smtp:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as smtp:
                 smtp.login(smtp_user, smtp_password)
                 smtp.send_message(mail)
         else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as smtp:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as smtp:
                 smtp.ehlo()
                 smtp.starttls()
                 smtp.ehlo()
                 smtp.login(smtp_user, smtp_password)
                 smtp.send_message(mail)
         return 200, {"ok": True}
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return 400, {"error": "The form data was not valid. Please review it and try again."}
-    except (OSError, smtplib.SMTPException):
+    except (OSError, smtplib.SMTPException, ValueError):
         if log_fn:
             log_fn("Contact email delivery failed.")
         return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
 
 
 class Handler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        super().end_headers()
+
+    def list_directory(self, path):
+        self.send_error(403, "Directory listing disabled")
+        return None
+
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/api/ctftime":
-            return super().do_GET()
-        status, payload = handle_ctftime_query(parsed.query)
-        send_json_response(self, status, payload)
+        if parsed.path == "/api/ctftime":
+            status, payload = handle_ctftime_query(parsed.query)
+            return send_json_response(self, status, payload)
+        if parsed.path not in PUBLIC_PATHS:
+            self.send_error(404, "File not found")
+            return
+        return super().do_GET()
 
     def do_POST(self):
         if urlparse(self.path).path != "/api/contact":
