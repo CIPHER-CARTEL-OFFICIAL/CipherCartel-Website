@@ -11,12 +11,26 @@ function closeMenu() {
 }
 
 let scheduleEventsTimelineUpdate = () => {};
+let lastLoggedRoute = '';
+
+function recordVisit(route) {
+  const cleanRoute = `#${route || 'home'}`;
+  if (cleanRoute === lastLoggedRoute) return;
+  lastLoggedRoute = cleanRoute;
+  fetch('/api/visit', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({route: cleanRoute}),
+    keepalive: true
+  }).catch(() => {});
+}
 
 function showRoute(route, shouldScroll = true) {
   const sectionRoute = route === 'events';
   const targetRoute = sectionRoute ? 'home' : route;
   const valid = targetRoute === 'home' || innerViews.some(view => view.dataset.view === targetRoute);
   if (!valid) return;
+  recordVisit(route);
   homeView.hidden = targetRoute !== 'home';
   innerViews.forEach(view => {
     const selected = view.dataset.view === targetRoute;

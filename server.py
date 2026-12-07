@@ -15,6 +15,13 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
+from visitor_backend import (
+    _resolve_client_ip,
+    handle_admin_visitors_delete,
+    handle_admin_visitors_get,
+    record_visit,
+)
+
 TEAM_ID = 445511
 CACHE_SECONDS = 300
 CONTACT_TO = "ciphercartelofficial@gmail.com"
@@ -90,14 +97,22 @@ def send_json_response(
     status: int,
     payload: dict,
     cache_control: str = "no-store",
+    extra_headers: dict[str, str] | None = None,
 ) -> None:
-    """Serialize payload as UTF-8 JSON and write an HTTP response."""
-    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    """Serialize payload as UTF-8 JSON (or empty 204) and write an HTTP response."""
     request_handler.send_response(status)
-    request_handler.send_header("Content-Type", "application/json; charset=utf-8")
-    request_handler.send_header("Content-Length", str(len(body)))
     request_handler.send_header("Cache-Control", cache_control)
     request_handler.send_header("X-Content-Type-Options", "nosniff")
+    if extra_headers:
+        for key, value in extra_headers.items():
+            request_handler.send_header(key, value)
+    if status == 204:
+        request_handler.send_header("Content-Length", "0")
+        request_handler.end_headers()
+        return
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_handler.send_header("Content-Type", "application/json; charset=utf-8")
+    request_handler.send_header("Content-Length", str(len(body)))
     request_handler.end_headers()
     request_handler.wfile.write(body)
 
@@ -122,12 +137,6 @@ def _sanitize_header_field(value: str) -> str:
     if _CONTROL_CHARS_RE.search(value):
         raise ValueError("Invalid characters in header field")
     return value
-
-
-def _resolve_client_ip(headers, fallback_ip: str) -> str:
-    """Prefer trusted Vercel edge headers when present; avoid spoofed X-Forwarded-For locally."""
-    vercel_ip = (headers.get("X-Vercel-Forwarded-For") or headers.get("X-Real-IP") or "").split(",")[0].strip()
-    return vercel_ip or fallback_ip or "unknown"
 
 
 def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple[int, dict]:
@@ -241,13 +250,23 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ctftime":
             status, payload = handle_ctftime_query(parsed.query)
             return send_json_response(self, status, payload)
+        if parsed.path == "/api/admin/visitors":
+            status, payload = handle_admin_visitors_get(self.headers, parsed.query)
+            extra = {"X-Robots-Tag": "noindex, nofollow"}
+            if status == 401:
+                extra["WWW-Authenticate"] = "Bearer"
+            return send_json_response(self, status, payload, extra_headers=extra)
         if parsed.path not in PUBLIC_PATHS:
             self.send_error(404, "File not found")
             return
         return super().do_GET()
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/contact":
+        path = urlparse(self.path).path
+        if path == "/api/visit":
+            status, payload = record_visit(self.headers, self.rfile, self.client_address[0])
+            return send_json_response(self, status, payload)
+        if path != "/api/contact":
             return send_json_response(self, 404, {"error": "Not found."})
         status, payload = handle_contact_request(
             self.headers,
@@ -256,6 +275,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.log_error,
         )
         send_json_response(self, status, payload)
+
+    def do_DELETE(self):
+        if urlparse(self.path).path != "/api/admin/visitors":
+            return send_json_response(self, 404, {"error": "Not found."})
+        status, payload = handle_admin_visitors_delete(self.headers)
+        extra = {"X-Robots-Tag": "noindex, nofollow"}
+        if status == 401:
+            extra["WWW-Authenticate"] = "Bearer"
+        send_json_response(self, status, payload, extra_headers=extra)
 
     def log_message(self, fmt, *args):
         if self.path.startswith("/api/"):

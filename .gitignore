@@ -1,8 +1,10 @@
 __pycache__/
 *.py[cod]
 *.log
+*.jsonl
 .env
 .env.*
 .DS_Store
 Thumbs.db
+data/
 public/

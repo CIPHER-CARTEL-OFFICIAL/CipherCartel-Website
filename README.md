@@ -21,12 +21,17 @@ Official website for **Cipher Cartel**, a student-run security collective focuse
 ```text
 .
 ├── api/
+│   ├── admin/
+│   │   └── visitors.py     # Vercel admin-only endpoint for GET/DELETE /api/admin/visitors
 │   ├── ctftime.py          # Vercel serverless handler for /api/ctftime
-│   └── contact.py          # Vercel serverless handler for /api/contact
+│   ├── contact.py          # Vercel serverless handler for /api/contact
+│   └── visit.py            # Vercel serverless handler for POST /api/visit
 ├── index.html              # Markup for all views and sections
 ├── styles.css              # Design tokens, responsive layout, and animations
 ├── app.js                  # Routing, timeline scroll animation, CTFtime sync, and contact form
 ├── server.py               # Local Python 3 HTTP server + shared API handlers
+├── visitor_backend.py      # Separate admin-only visitor IP logging backend
+├── vercel.json             # Security headers and source-file protection rules
 ├── cipher-cartel-logo.png  # Brand emblem
 └── README.md               # Project documentation
 ```
@@ -73,7 +78,35 @@ Stop the server with `Ctrl+C`, then clear the session variable:
 Remove-Item Env:CC_SMTP_PASSWORD
 ```
 
-For **Vercel**, `/api/ctftime` (`api/ctftime.py`) and `/api/contact` (`api/contact.py`) are deployed automatically alongside the static files. Add `CC_SMTP_HOST`, `CC_SMTP_PORT`, `CC_SMTP_USER`, and `CC_SMTP_PASSWORD` under **Project Settings → Environment Variables** in Vercel and redeploy. A static-only host without Python endpoints cannot send email by itself; when SMTP is unconfigured, the form falls back to instructing visitors to email directly.
+For **Vercel**, `/api/ctftime` (`api/ctftime.py`), `/api/contact` (`api/contact.py`), `/api/visit` (`api/visit.py`), and `/api/admin/visitors` (`api/admin/visitors.py`) are deployed automatically alongside the static files. Add `CC_SMTP_HOST`, `CC_SMTP_PORT`, `CC_SMTP_USER`, and `CC_SMTP_PASSWORD` under **Project Settings → Environment Variables** in Vercel and redeploy. A static-only host without Python endpoints cannot send email by itself; when SMTP is unconfigured, the form falls back to instructing visitors to email directly.
+
+---
+
+## Admin-Only Visitor IP Backend
+
+Visitor IPs are logged silently by `visitor_backend.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails.
+
+### Environment Variables
+| Variable | Required | Description |
+| --- | --- | --- |
+| `CC_ADMIN_TOKEN` | Yes (to view/clear logs) | Secret bearer token required on `/api/admin/visitors` |
+| `UPSTASH_REDIS_REST_URL` | Optional (Vercel persistence) | Upstash Redis REST URL for persistent serverless logs |
+| `UPSTASH_REDIS_REST_TOKEN` | Optional (Vercel persistence) | Upstash Redis REST token |
+
+- Locally (`python server.py`), logs are stored in `data/visitors.jsonl` (gitignored and blocked from HTTP access).
+- On Vercel, configure `CC_ADMIN_TOKEN` (plus optional Upstash Redis credentials from Vercel Marketplace for persistent storage across cold starts; without Redis, logs use ephemeral `/tmp`).
+
+### Viewing & Clearing Logs (Admin Only)
+
+```powershell
+# View latest 100 visitor entries
+Invoke-RestMethod -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors?limit=100" `
+  -Headers @{ Authorization = "Bearer YOUR_CC_ADMIN_TOKEN" }
+
+# Clear stored visitor logs
+Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors" `
+  -Headers @{ Authorization = "Bearer YOUR_CC_ADMIN_TOKEN" }
+```
 
 ---
 
