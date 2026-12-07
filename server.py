@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from urllib.error import URLError
@@ -82,108 +82,123 @@ def get_team_results(year: int) -> dict:
     return payload
 
 
+def send_json_response(
+    request_handler: BaseHTTPRequestHandler,
+    status: int,
+    payload: dict,
+    cache_control: str = "no-store",
+) -> None:
+    """Serialize payload as UTF-8 JSON and write an HTTP response."""
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_handler.send_response(status)
+    request_handler.send_header("Content-Type", "application/json; charset=utf-8")
+    request_handler.send_header("Content-Length", str(len(body)))
+    request_handler.send_header("Cache-Control", cache_control)
+    request_handler.end_headers()
+    request_handler.wfile.write(body)
+
+
+def handle_ctftime_query(query_string: str) -> tuple[int, dict]:
+    """Validate the requested year and return CTFtime status + JSON payload."""
+    try:
+        query = parse_qs(query_string)
+        year = int(query.get("year", [datetime.now().year])[0])
+        if year < 2010 or year > datetime.now().year + 1:
+            raise ValueError("Unsupported year")
+        return 200, get_team_results(year)
+    except (ValueError, URLError, TimeoutError, json.JSONDecodeError) as error:
+        return 502, {"error": str(error)}
+
+
+def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple[int, dict]:
+    """Validate and deliver a contact form submission via configured SMTP."""
+    try:
+        length = int(headers.get("Content-Length", "0"))
+        if length < 1 or length > 12000:
+            return 413, {"error": "Please keep your message under 8,000 characters."}
+        if not headers.get("Content-Type", "").lower().startswith("application/json"):
+            return 415, {"error": "Unsupported form format."}
+        data = json.loads(rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            return 400, {"error": "Invalid form submission."}
+        # Quietly accept the hidden honeypot field without sending spam.
+        if str(data.get("website", "")).strip():
+            return 200, {"ok": True}
+
+        name = str(data.get("name", "")).strip()
+        reply_email = str(data.get("email", "")).strip()
+        topic = str(data.get("topic", "Joining the team")).strip()
+        message = str(data.get("message", "")).strip()
+        if not name or len(name) > 100:
+            return 400, {"error": "Enter a name up to 100 characters."}
+        if len(reply_email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reply_email):
+            return 400, {"error": "Enter a valid reply email address."}
+        if not topic or len(topic) > 80:
+            return 400, {"error": "Choose a valid message topic."}
+        if not message or len(message) > 8000:
+            return 400, {"error": "Write a message up to 8,000 characters."}
+
+        forwarded_for = headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        ip = forwarded_for or client_ip or "unknown"
+        now = time.monotonic()
+        with _contact_lock:
+            recent = [stamp for stamp in _contact_submissions.get(ip, []) if now - stamp < 600]
+            if len(recent) >= 5:
+                return 429, {"error": "Please wait a few minutes before sending another message."}
+            recent.append(now)
+            _contact_submissions[ip] = recent
+
+        smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com")
+        smtp_port = int(os.environ.get("CC_SMTP_PORT", "465"))
+        smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO)
+        smtp_password = os.environ.get("CC_SMTP_PASSWORD", "")
+        if not smtp_password:
+            return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
+
+        mail = EmailMessage()
+        mail["From"] = smtp_user
+        mail["To"] = CONTACT_TO
+        mail["Reply-To"] = reply_email
+        mail["Subject"] = f"Cipher Cartel contact — {topic}"
+        mail.set_content(f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}")
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as smtp:
+                smtp.login(smtp_user, smtp_password)
+                smtp.send_message(mail)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as smtp:
+                smtp.ehlo()
+                smtp.starttls()
+                smtp.ehlo()
+                smtp.login(smtp_user, smtp_password)
+                smtp.send_message(mail)
+        return 200, {"ok": True}
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return 400, {"error": "The form data was not valid. Please review it and try again."}
+    except (OSError, smtplib.SMTPException):
+        if log_fn:
+            log_fn("Contact email delivery failed.")
+        return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+
+
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path != "/api/ctftime":
             return super().do_GET()
-        try:
-            query = parse_qs(parsed.query)
-            year = int(query.get("year", [datetime.now().year])[0])
-            if year < 2010 or year > datetime.now().year + 1:
-                raise ValueError("Unsupported year")
-            body = json.dumps(get_team_results(year), separators=(",", ":")).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-        except (ValueError, URLError, TimeoutError, json.JSONDecodeError) as error:
-            body = json.dumps({"error": str(error)}).encode("utf-8")
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    def _json_response(self, status: int, payload: dict):
-        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        status, payload = handle_ctftime_query(parsed.query)
+        send_json_response(self, status, payload)
 
     def do_POST(self):
         if urlparse(self.path).path != "/api/contact":
-            return self._json_response(404, {"error": "Not found."})
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length < 1 or length > 12000:
-                return self._json_response(413, {"error": "Please keep your message under 8,000 characters."})
-            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
-                return self._json_response(415, {"error": "Unsupported form format."})
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
-            if not isinstance(data, dict):
-                return self._json_response(400, {"error": "Invalid form submission."})
-            # Quietly accept the hidden honeypot field without sending spam.
-            if str(data.get("website", "")).strip():
-                return self._json_response(200, {"ok": True})
-
-            name = str(data.get("name", "")).strip()
-            reply_email = str(data.get("email", "")).strip()
-            topic = str(data.get("topic", "Joining the team")).strip()
-            message = str(data.get("message", "")).strip()
-            if not name or len(name) > 100:
-                return self._json_response(400, {"error": "Enter a name up to 100 characters."})
-            if len(reply_email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reply_email):
-                return self._json_response(400, {"error": "Enter a valid reply email address."})
-            if not topic or len(topic) > 80:
-                return self._json_response(400, {"error": "Choose a valid message topic."})
-            if not message or len(message) > 8000:
-                return self._json_response(400, {"error": "Write a message up to 8,000 characters."})
-
-            ip = self.client_address[0]
-            now = time.monotonic()
-            with _contact_lock:
-                recent = [stamp for stamp in _contact_submissions.get(ip, []) if now - stamp < 600]
-                if len(recent) >= 5:
-                    return self._json_response(429, {"error": "Please wait a few minutes before sending another message."})
-                recent.append(now)
-                _contact_submissions[ip] = recent
-
-            smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com")
-            smtp_port = int(os.environ.get("CC_SMTP_PORT", "465"))
-            smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO)
-            smtp_password = os.environ.get("CC_SMTP_PASSWORD", "")
-            if not smtp_password:
-                return self._json_response(503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."})
-
-            mail = EmailMessage()
-            mail["From"] = smtp_user
-            mail["To"] = CONTACT_TO
-            mail["Reply-To"] = reply_email
-            mail["Subject"] = f"Cipher Cartel contact — {topic}"
-            mail.set_content(f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}")
-            if smtp_port == 465:
-                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as smtp:
-                    smtp.login(smtp_user, smtp_password)
-                    smtp.send_message(mail)
-            else:
-                with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as smtp:
-                    smtp.ehlo()
-                    smtp.starttls()
-                    smtp.ehlo()
-                    smtp.login(smtp_user, smtp_password)
-                    smtp.send_message(mail)
-            return self._json_response(200, {"ok": True})
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-            return self._json_response(400, {"error": "The form data was not valid. Please review it and try again."})
-        except (OSError, smtplib.SMTPException):
-            self.log_error("Contact email delivery failed.")
-            return self._json_response(502, {"error": "We could not deliver your message just now. Please try again or email us directly."})
+            return send_json_response(self, 404, {"error": "Not found."})
+        status, payload = handle_contact_request(
+            self.headers,
+            self.rfile,
+            self.client_address[0],
+            self.log_error,
+        )
+        send_json_response(self, status, payload)
 
     def log_message(self, fmt, *args):
         if self.path.startswith("/api/"):

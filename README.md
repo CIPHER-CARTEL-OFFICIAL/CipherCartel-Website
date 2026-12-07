@@ -20,10 +20,13 @@ Official website for **Cipher Cartel**, a student-run security collective focuse
 
 ```text
 .
+├── api/
+│   ├── ctftime.py          # Vercel serverless handler for /api/ctftime
+│   └── contact.py          # Vercel serverless handler for /api/contact
 ├── index.html              # Markup for all views and sections
 ├── styles.css              # Design tokens, responsive layout, and animations
 ├── app.js                  # Routing, timeline scroll animation, CTFtime sync, and contact form
-├── server.py               # Python 3 HTTP server + /api/ctftime and /api/contact endpoints
+├── server.py               # Local Python 3 HTTP server + shared API handlers
 ├── cipher-cartel-logo.png  # Brand emblem
 └── README.md               # Project documentation
 ```
@@ -70,7 +73,7 @@ Stop the server with `Ctrl+C`, then clear the session variable:
 Remove-Item Env:CC_SMTP_PASSWORD
 ```
 
-For production, deploy `server.py` alongside the static assets and configure the same environment variables as protected server secrets. A static-only host cannot send email by itself; when SMTP is unconfigured, the form falls back to instructing visitors to email directly.
+For **Vercel**, `/api/ctftime` (`api/ctftime.py`) and `/api/contact` (`api/contact.py`) are deployed automatically alongside the static files. Add `CC_SMTP_HOST`, `CC_SMTP_PORT`, `CC_SMTP_USER`, and `CC_SMTP_PASSWORD` under **Project Settings → Environment Variables** in Vercel and redeploy. A static-only host without Python endpoints cannot send email by itself; when SMTP is unconfigured, the form falls back to instructing visitors to email directly.
 
 ---
 
