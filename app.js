@@ -63,21 +63,27 @@ const revealObserver = new IntersectionObserver(entries => {
 }, {threshold:.12});
 document.querySelectorAll('.reveal').forEach(node => revealObserver.observe(node));
 
+const countAnimations = new WeakMap();
 const countObserver = new IntersectionObserver(entries => {
   entries.forEach(entry => {
     if (!entry.isIntersecting) return;
     const node = entry.target;
-    const target = Number(node.dataset.count || 0);
     const start = performance.now();
     const duration = 1000;
     const update = now => {
+      const target = Number(node.dataset.count || 0);
       const progress = Math.min(1, (now - start) / duration);
       const eased = 1 - Math.pow(1 - progress, 3);
-      const precision = (String(target).split('.')[1] || '').length;
+      const rawDecimals = (String(target).split('.')[1] || '').length;
+      const precision = Math.min(3, rawDecimals);
       node.textContent = precision ? (target * eased).toFixed(precision) : String(Math.round(target * eased)).padStart(2, '0');
-      if (progress < 1) requestAnimationFrame(update);
+      if (progress < 1) {
+        countAnimations.set(node, requestAnimationFrame(update));
+      } else {
+        countAnimations.delete(node);
+      }
     };
-    requestAnimationFrame(update);
+    countAnimations.set(node, requestAnimationFrame(update));
     countObserver.unobserve(node);
   });
 }, {threshold:.7});
@@ -268,6 +274,11 @@ if (resultsTable) {
 
   function setLiveStat(key, value, prefix = '') {
     document.querySelectorAll(`[data-live-stat="${key}"]`).forEach(node => {
+      const activeRaf = countAnimations.get(node);
+      if (activeRaf) {
+        cancelAnimationFrame(activeRaf);
+        countAnimations.delete(node);
+      }
       const display = value === undefined || value === null || value === '' ? '—' : (Number.isFinite(Number(value)) ? Number(value).toLocaleString(undefined, {maximumFractionDigits:3}) : String(value));
       const nodePrefix = node.closest('.stats') && (key === 'country' || key === 'world') ? '' : prefix;
       node.textContent = `${nodePrefix}${display}`;
@@ -382,3 +393,96 @@ document.querySelector('#contact-form').addEventListener('submit', async event =
 
 const initialRoute = location.hash.slice(1) || 'home';
 showRoute(initialRoute, false);
+
+const bgCanvas = document.querySelector('#bg-matrix');
+if (bgCanvas) {
+  const ctx = bgCanvas.getContext('2d');
+  if (ctx) {
+    const glyphs = '010101ABCDEF0123456789';
+    const colSpacing = 24;
+    const fontSize = 12;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let width = 0;
+    let height = 0;
+    let columns = [];
+    let rafId = 0;
+    let lastTime = 0;
+
+    const resetColumns = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth || document.documentElement.clientWidth;
+      height = window.innerHeight || document.documentElement.clientHeight;
+      bgCanvas.width = Math.floor(width * dpr);
+      bgCanvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#050507';
+      ctx.fillRect(0, 0, width, height);
+
+      const count = Math.max(1, Math.ceil(width / colSpacing));
+      columns = Array.from({length: count}, (_, i) => ({
+        x: i * colSpacing + 6,
+        y: Math.random() * height,
+        speed: 48 + Math.random() * 68,
+        stepAccumulator: 0,
+        violet: Math.random() < 0.42
+      }));
+    };
+
+    const drawFrame = dt => {
+      ctx.fillStyle = 'rgba(5, 5, 7, 0.11)';
+      ctx.fillRect(0, 0, width, height);
+      ctx.font = `400 ${fontSize}px "DM Mono", monospace`;
+
+      for (const col of columns) {
+        col.stepAccumulator += col.speed * dt;
+        if (col.stepAccumulator < fontSize + 4) continue;
+        col.stepAccumulator = 0;
+        col.y += fontSize + 4;
+
+        const ch = glyphs[(Math.random() * glyphs.length) | 0];
+        if (col.violet) {
+          ctx.fillStyle = Math.random() < 0.2 ? 'rgba(177, 175, 255, 0.42)' : 'rgba(139, 140, 246, 0.24)';
+        } else {
+          ctx.fillStyle = Math.random() < 0.18 ? 'rgba(215, 215, 232, 0.26)' : 'rgba(145, 145, 170, 0.14)';
+        }
+        ctx.fillText(ch, col.x, col.y);
+
+        if (col.y > height + 20 && Math.random() > 0.72) {
+          col.y = -Math.random() * 140;
+          col.violet = Math.random() < 0.42;
+        }
+      }
+    };
+
+    const loop = now => {
+      rafId = 0;
+      if (document.hidden) return;
+      const dt = lastTime ? Math.min(0.1, (now - lastTime) / 1000) : 0.033;
+      lastTime = now;
+      drawFrame(dt);
+      rafId = requestAnimationFrame(loop);
+    };
+
+    resetColumns();
+    if (reducedMotion) {
+      for (let i = 0; i < 18; i++) drawFrame(0.08);
+    } else {
+      rafId = requestAnimationFrame(loop);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = 0;
+        } else if (!rafId) {
+          lastTime = 0;
+          rafId = requestAnimationFrame(loop);
+        }
+      });
+    }
+    window.addEventListener('resize', () => {
+      resetColumns();
+      if (reducedMotion) {
+        for (let i = 0; i < 18; i++) drawFrame(0.08);
+      }
+    }, {passive: true});
+  }
+}
