@@ -18,5 +18,5 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         status, payload = handle_ctftime_query(parsed.query)
-        cache_control = "public, max-age=0, s-maxage=300, stale-while-revalidate=60" if status == 200 else "no-store"
+        cache_control = "public, max-age=0, s-maxage=300" if status == 200 else "no-store"
         send_json_response(self, status, payload, cache_control=cache_control)
