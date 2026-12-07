@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from urllib.error import URLError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 from urllib.request import Request, urlopen
 
 MAX_RECORDS = 1000
+MAX_GEO_CACHE = 500
 VISIT_WINDOW_SECONDS = 300
 MAX_VISITS_PER_WINDOW = 30
 DEDUP_SECONDS = 30
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 _CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _DEFAULT_LOCAL_LOG = Path(__file__).resolve().parent.parent / "data" / "visitors.jsonl"
 _TMP_LOG = Path("/tmp/cipher_cartel_visitors.jsonl")
@@ -23,6 +27,8 @@ _TMP_LOG = Path("/tmp/cipher_cartel_visitors.jsonl")
 _visit_lock = Lock()
 _visit_rate: dict[str, list[float]] = {}
 _last_seen: dict[tuple[str, str], float] = {}
+_geo_lock = Lock()
+_geo_cache: dict[str, dict] = {}
 
 
 def _clean_text(value: str, limit: int) -> str:
@@ -32,6 +38,187 @@ def _clean_text(value: str, limit: int) -> str:
 def _resolve_client_ip(headers, fallback_ip: str) -> str:
     vercel_ip = (headers.get("X-Vercel-Forwarded-For") or headers.get("X-Real-IP") or "").split(",")[0].strip()
     return _clean_text(vercel_ip or fallback_ip or "unknown", 64)
+
+
+def _parse_device(ua: str) -> tuple[str, str, str]:
+    """Extract readable device form factor, OS, and browser from User-Agent."""
+    if not ua:
+        return "Unknown", "Unknown", "Unknown"
+    low = ua.lower()
+    if any(b in low for b in ("bot", "crawler", "spider", "curl/", "python-urllib", "wget/")):
+        form = "Bot/CLI"
+    elif "ipad" in low or "tablet" in low:
+        form = "Tablet"
+    elif "mobile" in low or "iphone" in low or ("android" in low and "mobile" in low):
+        form = "Mobile"
+    else:
+        form = "Desktop"
+
+    if "iphone" in low:
+        os_name = "iOS (iPhone)"
+    elif "ipad" in low:
+        os_name = "iPadOS"
+    elif "android" in low:
+        m = re.search(r"Android\s+([0-9.]+)", ua, re.I)
+        os_name = f"Android {m.group(1)}" if m else "Android"
+    elif "windows nt 10.0" in low:
+        os_name = "Windows 10/11"
+    elif "windows" in low:
+        os_name = "Windows"
+    elif "mac os x" in low or "macintosh" in low:
+        os_name = "macOS"
+    elif "linux" in low:
+        os_name = "Linux"
+    else:
+        os_name = "Other OS"
+
+    if m := re.search(r"Edg/(\d+)", ua):
+        browser = f"Edge {m.group(1)}"
+    elif m := re.search(r"OPR/(\d+)", ua):
+        browser = f"Opera {m.group(1)}"
+    elif m := re.search(r"Firefox/(\d+)", ua):
+        browser = f"Firefox {m.group(1)}"
+    elif m := re.search(r"Chrome/(\d+)", ua):
+        browser = f"Chrome {m.group(1)}"
+    elif "safari" in low and (m := re.search(r"Version/(\d+)", ua)):
+        browser = f"Safari {m.group(1)}"
+    elif "curl/" in low:
+        browser = "curl"
+    elif "python-urllib" in low:
+        browser = "Python urllib"
+    else:
+        browser = "Other"
+
+    return form, os_name, browser
+
+
+def _extract_vercel_geo(headers) -> dict:
+    """Read Vercel edge GeoIP headers safely when running behind Vercel."""
+    def h(name: str, limit: int = 80) -> str:
+        raw = headers.get(name, "")
+        return _clean_text(unquote(raw), limit) if raw else ""
+
+    return {
+        "country": h("X-Vercel-IP-Country", 16),
+        "region": h("X-Vercel-IP-Country-Region", 64),
+        "city": h("X-Vercel-IP-City", 80),
+        "timezone": h("X-Vercel-IP-Timezone", 64),
+        "lat": h("X-Vercel-IP-Latitude", 24),
+        "lon": h("X-Vercel-IP-Longitude", 24),
+    }
+
+
+def _is_public_ip(ip_str: str) -> str | None:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return None
+    if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
+        return None
+    return str(addr)
+
+
+def _lookup_ip_info(ip_str: str) -> dict:
+    """Lookup ISP/carrier and GeoIP for a validated public IP with bounded caching."""
+    normalized = _is_public_ip(ip_str)
+    if not normalized:
+        return {"carrier": "Local / Private network", "city": "Localhost", "country": ""}
+    with _geo_lock:
+        if normalized in _geo_cache:
+            return _geo_cache[normalized]
+
+    info: dict = {}
+    try:
+        req = Request(
+            f"https://ipwho.is/{normalized}",
+            headers={"User-Agent": "CipherCartelAdmin/1.0"},
+        )
+        with urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and data.get("success") is True:
+            conn = data.get("connection") or {}
+            tz = data.get("timezone") or {}
+            asn = conn.get("asn")
+            info = {
+                "country": _clean_text(data.get("country_code") or data.get("country") or "", 32),
+                "region": _clean_text(data.get("region") or "", 64),
+                "city": _clean_text(data.get("city") or "", 80),
+                "timezone": _clean_text(tz.get("id") or "", 64),
+                "lat": _clean_text(str(data.get("latitude") or ""), 24),
+                "lon": _clean_text(str(data.get("longitude") or ""), 24),
+                "carrier": _clean_text(conn.get("isp") or conn.get("org") or "", 100),
+                "org": _clean_text(conn.get("org") or "", 100),
+                "asn": f"AS{asn}" if asn else "",
+            }
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+        info = {}
+
+    if info:
+        with _geo_lock:
+            if len(_geo_cache) >= MAX_GEO_CACHE:
+                _geo_cache.clear()
+            _geo_cache[normalized] = info
+    return info
+
+
+def _format_time_ist(iso_ts: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso_ts)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(IST_TZ).strftime("%Y-%m-%d %H:%M:%S IST")
+    except ValueError:
+        return iso_ts
+
+
+def _enrich_record(record: dict, geo_by_ip: dict[str, dict]) -> dict:
+    ip = str(record.get("ip") or "")
+    geo = geo_by_ip.get(ip, {})
+    ua = str(record.get("user_agent") or "")
+    form, os_name, browser = _parse_device(ua)
+    device_summary = record.get("device") or f"{form} · {os_name} · {browser}"
+
+    country = record.get("country") or geo.get("country") or ""
+    region = record.get("region") or geo.get("region") or ""
+    city = record.get("city") or geo.get("city") or ""
+    tz = record.get("timezone") or geo.get("timezone") or ""
+    lat = record.get("lat") or geo.get("lat") or ""
+    lon = record.get("lon") or geo.get("lon") or ""
+    carrier = record.get("carrier") or geo.get("carrier") or geo.get("org") or "Unknown"
+
+    loc_parts = [p for p in (city, region, country) if p]
+    location = ", ".join(dict.fromkeys(loc_parts)) or "Unknown"
+    coords = ""
+    map_url = ""
+    try:
+        if lat and lon:
+            coords = f"{float(lat):.4f}, {float(lon):.4f}"
+            map_url = f"https://www.google.com/maps?q={float(lat):.4f},{float(lon):.4f}"
+    except ValueError:
+        coords = ""
+        map_url = ""
+
+    ts = str(record.get("timestamp") or "")
+    return {
+        "timestamp": ts,
+        "time_ist": _format_time_ist(ts),
+        "ip": ip,
+        "route": record.get("route") or "/",
+        "location": location,
+        "city": city,
+        "region": region,
+        "country": country,
+        "timezone": tz,
+        "coords": coords,
+        "map_url": map_url,
+        "carrier": carrier,
+        "org": geo.get("org") or "",
+        "asn": geo.get("asn") or "",
+        "device": device_summary,
+        "os": record.get("os") or os_name,
+        "browser": record.get("browser") or browser,
+        "user_agent": ua,
+    }
 
 
 def _upstash_config() -> tuple[str, str] | None:
@@ -111,7 +298,7 @@ def _clear_local_records() -> str:
 
 
 def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
-    """Silently record a visitor IP, route, and user-agent without returning PII."""
+    """Silently record visitor IP, time, GeoIP headers, and device details."""
     route = "/"
     try:
         length = int(headers.get("Content-Length", "0"))
@@ -127,6 +314,8 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
 
     ip = _resolve_client_ip(headers, client_ip)
     ua = _clean_text(headers.get("User-Agent", ""), 200)
+    form, os_name, browser = _parse_device(ua)
+    v_geo = _extract_vercel_geo(headers)
     now_mono = time.monotonic()
 
     with _visit_lock:
@@ -148,7 +337,11 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "ip": ip,
         "route": route,
+        "device": f"{form} · {os_name} · {browser}",
+        "os": os_name,
+        "browser": browser,
         "user_agent": ua,
+        **{k: v for k, v in v_geo.items() if v},
     }
 
     if _upstash_config():
@@ -181,7 +374,7 @@ def _authorize_admin(headers) -> tuple[bool, int, dict]:
 
 
 def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
-    """Return recorded visitor IPs only to requests presenting a valid CC_ADMIN_TOKEN."""
+    """Return enriched visitor logs (time, location, device, carrier) for an authorized admin."""
     ok, status, err = _authorize_admin(headers)
     if not ok:
         return status, err
@@ -193,33 +386,35 @@ def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
     except ValueError:
         return 400, {"error": "Invalid limit parameter."}
 
+    raw_visitors: list[dict] = []
     if _upstash_config():
         try:
             res = _upstash_pipeline([["LRANGE", "cc:visitors", 0, limit - 1]])
             raw_items = res[0].get("result") or []
-            visitors = []
             for raw in raw_items:
                 try:
-                    visitors.append(json.loads(raw))
+                    item = json.loads(raw)
+                    if isinstance(item, dict):
+                        raw_visitors.append(item)
                 except (TypeError, json.JSONDecodeError):
                     continue
-            unique_ips = len({v.get("ip") for v in visitors if v.get("ip")})
-            return 200, {
-                "storage": "upstash-redis",
-                "count": len(visitors),
-                "unique_ips": unique_ips,
-                "visitors": visitors,
-            }
+            storage = "upstash-redis"
         except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError):
             return 502, {"error": "Could not read visitor store."}
+    else:
+        with _visit_lock:
+            raw_visitors, storage = _read_local_records(limit)
 
-    with _visit_lock:
-        visitors, storage = _read_local_records(limit)
-    unique_ips = len({v.get("ip") for v in visitors if v.get("ip")})
+    unique_ip_list = list(dict.fromkeys(str(v.get("ip") or "") for v in raw_visitors if v.get("ip")))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        geo_results = list(pool.map(_lookup_ip_info, unique_ip_list))
+    geo_by_ip = dict(zip(unique_ip_list, geo_results))
+
+    visitors = [_enrich_record(record, geo_by_ip) for record in raw_visitors]
     return 200, {
         "storage": storage,
         "count": len(visitors),
-        "unique_ips": unique_ips,
+        "unique_ips": len(unique_ip_list),
         "visitors": visitors,
     }
 

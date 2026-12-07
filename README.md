@@ -101,9 +101,10 @@ Visitor IPs are logged silently by `api/_visitors.py` via `POST /api/visit` and 
 ### Viewing & Clearing Logs (Admin Only)
 
 ```powershell
-# View latest 100 visitor entries
-Invoke-RestMethod -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors?limit=100" `
+# View latest 100 visitor entries (time, IP, location, carrier, device, route)
+$res = Invoke-RestMethod -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors?limit=100" `
   -Headers @{ Authorization = "Bearer YOUR_CC_ADMIN_TOKEN" }
+$res.visitors | Format-Table time_ist, ip, location, carrier, device, route -AutoSize
 
 # Clear stored visitor logs
 Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors" `
