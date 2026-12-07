@@ -25,7 +25,7 @@ from visitor_backend import (
 TEAM_ID = 445511
 CACHE_SECONDS = 300
 CONTACT_TO = "ciphercartelofficial@gmail.com"
-PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png"})
+PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png", "/favicon.png", "/favicon.ico"})
 _CONTROL_CHARS_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _contact_lock = Lock()

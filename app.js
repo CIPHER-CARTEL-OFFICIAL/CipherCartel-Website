@@ -429,8 +429,10 @@ if (cv) {
     addEventListener('resize', rs, {passive: true});
     const ch = '01{}<>/\\;$#CTF';
     const draw = () => {
-      cx.fillStyle = 'rgba(5,5,7,.12)';
+      cx.globalCompositeOperation = 'destination-out';
+      cx.fillStyle = 'rgba(0,0,0,.14)';
       cx.fillRect(0, 0, cv.width, cv.height);
+      cx.globalCompositeOperation = 'source-over';
       cx.font = '14px "DM Mono", monospace';
       for (let i = 0; i < cols; i++) {
         cx.fillStyle = Math.random() > .95 ? '#c4c5ff' : '#5a5bb0';
