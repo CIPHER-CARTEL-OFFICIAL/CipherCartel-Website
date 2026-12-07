@@ -1,0 +1,12 @@
+server.py
+README.md
+.git
+.gitignore
+.env
+.env.*
+data/
+public/
+__pycache__/
+*.pyc
+*.jsonl
+*.log

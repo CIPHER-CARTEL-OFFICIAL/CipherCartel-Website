@@ -8,8 +8,8 @@ ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from server import send_json_response
-from visitor_backend import record_visit
+from api._core import send_json_response
+from api._visitors import record_visit
 
 
 class handler(BaseHTTPRequestHandler):

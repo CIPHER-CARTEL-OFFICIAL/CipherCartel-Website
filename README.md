@@ -21,6 +21,8 @@ Official website for **Cipher Cartel**, a student-run security collective focuse
 ```text
 .
 ├── api/
+│   ├── _core.py            # Shared CTFtime & contact SMTP handlers (private on Vercel)
+│   ├── _visitors.py        # Admin-only visitor IP logging backend (private on Vercel)
 │   ├── admin/
 │   │   └── visitors.py     # Vercel admin-only endpoint for GET/DELETE /api/admin/visitors
 │   ├── ctftime.py          # Vercel serverless handler for /api/ctftime
@@ -29,10 +31,10 @@ Official website for **Cipher Cartel**, a student-run security collective focuse
 ├── index.html              # Markup for all views and sections
 ├── styles.css              # Design tokens, responsive layout, and animations
 ├── app.js                  # Routing, timeline scroll animation, CTFtime sync, and contact form
-├── server.py               # Local Python 3 HTTP server + shared API handlers
-├── visitor_backend.py      # Separate admin-only visitor IP logging backend
-├── vercel.json             # Security headers and source-file protection rules
+├── server.py               # Local Python 3 HTTP preview server
+├── vercel.json             # Security headers and rewrite rules
 ├── cipher-cartel-logo.png  # Brand emblem
+├── favicon.png             # Cropped CC browser tab icon
 └── README.md               # Project documentation
 ```
 
@@ -84,7 +86,7 @@ For **Vercel**, `/api/ctftime` (`api/ctftime.py`), `/api/contact` (`api/contact.
 
 ## Admin-Only Visitor IP Backend
 
-Visitor IPs are logged silently by `visitor_backend.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails.
+Visitor IPs are logged silently by `api/_visitors.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails.
 
 ### Environment Variables
 | Variable | Required | Description |

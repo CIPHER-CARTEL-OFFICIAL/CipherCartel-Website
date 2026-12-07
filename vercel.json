@@ -17,10 +17,6 @@
     }
   ],
   "rewrites": [
-    { "source": "/server.py", "destination": "/404" },
-    { "source": "/visitor_backend.py", "destination": "/404" },
-    { "source": "/README.md", "destination": "/404" },
-    { "source": "/vercel.json", "destination": "/404" },
-    { "source": "/data/(.*)", "destination": "/404" }
+    { "source": "/vercel.json", "destination": "/404" }
   ]
 }

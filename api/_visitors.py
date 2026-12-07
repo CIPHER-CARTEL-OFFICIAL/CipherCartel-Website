@@ -17,7 +17,7 @@ VISIT_WINDOW_SECONDS = 300
 MAX_VISITS_PER_WINDOW = 30
 DEDUP_SECONDS = 30
 _CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
-_DEFAULT_LOCAL_LOG = Path(__file__).resolve().parent / "data" / "visitors.jsonl"
+_DEFAULT_LOCAL_LOG = Path(__file__).resolve().parent.parent / "data" / "visitors.jsonl"
 _TMP_LOG = Path("/tmp/cipher_cartel_visitors.jsonl")
 
 _visit_lock = Lock()
@@ -130,7 +130,6 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
     now_mono = time.monotonic()
 
     with _visit_lock:
-        # Prune stale rate/dedup entries to keep memory bounded.
         for key in [k for k, stamps in _visit_rate.items() if not any(now_mono - s < VISIT_WINDOW_SECONDS for s in stamps)]:
             del _visit_rate[key]
         for pair in [p for p, ts in _last_seen.items() if now_mono - ts >= DEDUP_SECONDS]:
