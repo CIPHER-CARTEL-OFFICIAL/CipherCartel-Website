@@ -86,7 +86,7 @@ For **Vercel**, `/api/ctftime` (`api/ctftime.py`), `/api/contact` (`api/contact.
 
 ## Admin-Only Visitor IP Backend
 
-Visitor IPs, device info, ISP carrier, and optional browser GPS coordinates (when the visitor grants the browser's location permission prompt) are logged silently by `api/_visitors.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails.
+Visitor IPs, device info, and ISP carrier are logged silently by `api/_visitors.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails (browser GPS capture is currently turned off).
 
 ### Environment Variables
 | Variable | Required | Description |

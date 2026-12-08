@@ -420,9 +420,8 @@ def _parse_gps(raw_gps) -> dict:
 
 
 def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
-    """Silently record visitor IP, time, GeoIP headers, optional browser GPS, and device details."""
+    """Silently record visitor IP, time, GeoIP headers, and device details."""
     route = "/"
-    gps_fields: dict = {}
     try:
         length = int(headers.get("Content-Length", "0"))
     except ValueError:
@@ -433,7 +432,6 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
             if isinstance(body, dict):
                 if body.get("route"):
                     route = _clean_text(str(body.get("route")), 64) or "/"
-                gps_fields = _parse_gps(body.get("gps"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             pass
 
@@ -442,7 +440,6 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
     form, os_name, browser = _parse_device(ua)
     v_geo = _extract_vercel_geo(headers)
     now_mono = time.monotonic()
-    dedup_kind = "gps" if gps_fields else "visit"
 
     with _visit_lock:
         for key in [k for k, stamps in _visit_rate.items() if not any(now_mono - s < VISIT_WINDOW_SECONDS for s in stamps)]:
@@ -453,11 +450,11 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
         recent = [s for s in _visit_rate.get(ip, []) if now_mono - s < VISIT_WINDOW_SECONDS]
         if len(recent) >= MAX_VISITS_PER_WINDOW:
             return 204, {}
-        if now_mono - _last_seen.get((ip, route, dedup_kind), -1e9) < DEDUP_SECONDS:
+        if now_mono - _last_seen.get((ip, route, "visit"), -1e9) < DEDUP_SECONDS:
             return 204, {}
         recent.append(now_mono)
         _visit_rate[ip] = recent
-        _last_seen[(ip, route, dedup_kind)] = now_mono
+        _last_seen[(ip, route, "visit")] = now_mono
 
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -468,7 +465,6 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
         "browser": browser,
         "user_agent": ua,
         **{k: v for k, v in v_geo.items() if v},
-        **gps_fields,
     }
 
     if _upstash_config():
