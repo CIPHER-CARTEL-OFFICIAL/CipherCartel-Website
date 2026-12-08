@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import time
@@ -26,9 +27,10 @@ _TMP_LOG = Path("/tmp/cipher_cartel_visitors.jsonl")
 
 _visit_lock = Lock()
 _visit_rate: dict[str, list[float]] = {}
-_last_seen: dict[tuple[str, str], float] = {}
+_last_seen: dict[tuple[str, str, str], float] = {}
 _geo_lock = Lock()
 _geo_cache: dict[str, dict] = {}
+_rev_geo_cache: dict[tuple[float, float], dict] = {}
 
 
 def _clean_text(value: str, limit: int) -> str:
@@ -161,6 +163,48 @@ def _lookup_ip_info(ip_str: str) -> dict:
     return info
 
 
+def _reverse_geocode_gps(coords: tuple[float, float]) -> dict:
+    """Reverse-geocode browser GPS coordinates into town/city/district/state/address."""
+    lat, lon = coords
+    key = (round(lat, 3), round(lon, 3))
+    with _geo_lock:
+        if key in _rev_geo_cache:
+            return _rev_geo_cache[key]
+
+    result: dict = {}
+    try:
+        req = Request(
+            f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.6f}&lon={lon:.6f}&zoom=16",
+            headers={"User-Agent": "CipherCartelAdmin/1.0 (ciphercartelofficial@gmail.com)"},
+        )
+        with urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict):
+            addr = data.get("address") or {}
+            locality = addr.get("suburb") or addr.get("village") or addr.get("town") or addr.get("city") or ""
+            district = addr.get("state_district") or addr.get("county") or ""
+            state = addr.get("state") or ""
+            postcode = addr.get("postcode") or ""
+            cc = str(addr.get("country_code") or "").upper()
+            parts = [p for p in (locality, district, state, postcode, cc) if p]
+            result = {
+                "location": ", ".join(dict.fromkeys(parts)),
+                "address": _clean_text(data.get("display_name") or "", 220),
+                "city": _clean_text(locality or district, 80),
+                "region": _clean_text(state, 64),
+                "country": _clean_text(cc, 16),
+            }
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+        result = {}
+
+    if result:
+        with _geo_lock:
+            if len(_rev_geo_cache) >= MAX_GEO_CACHE:
+                _rev_geo_cache.clear()
+            _rev_geo_cache[key] = result
+    return result
+
+
 def _format_time_ist(iso_ts: str) -> str:
     try:
         dt = datetime.fromisoformat(iso_ts)
@@ -171,32 +215,50 @@ def _format_time_ist(iso_ts: str) -> str:
         return iso_ts
 
 
-def _enrich_record(record: dict, geo_by_ip: dict[str, dict]) -> dict:
+def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tuple[float, float], dict]) -> dict:
     ip = str(record.get("ip") or "")
     geo = geo_by_ip.get(ip, {})
     ua = str(record.get("user_agent") or "")
     form, os_name, browser = _parse_device(ua)
     device_summary = record.get("device") or f"{form} · {os_name} · {browser}"
-
-    country = record.get("country") or geo.get("country") or ""
-    region = record.get("region") or geo.get("region") or ""
-    city = record.get("city") or geo.get("city") or ""
-    tz = record.get("timezone") or geo.get("timezone") or ""
-    lat = record.get("lat") or geo.get("lat") or ""
-    lon = record.get("lon") or geo.get("lon") or ""
     carrier = record.get("carrier") or geo.get("carrier") or geo.get("org") or "Unknown"
+    tz = record.get("timezone") or geo.get("timezone") or ""
 
-    loc_parts = [p for p in (city, region, country) if p]
-    location = ", ".join(dict.fromkeys(loc_parts)) or "Unknown"
-    coords = ""
-    map_url = ""
-    try:
-        if lat and lon:
-            coords = f"{float(lat):.4f}, {float(lon):.4f}"
-            map_url = f"https://www.google.com/maps?q={float(lat):.4f},{float(lon):.4f}"
-    except ValueError:
+    gps_lat = record.get("gps_lat")
+    gps_lon = record.get("gps_lon")
+    has_gps = isinstance(gps_lat, (int, float)) and isinstance(gps_lon, (int, float))
+
+    if has_gps:
+        rev = rev_by_gps.get((float(gps_lat), float(gps_lon)), {})
+        country = rev.get("country") or record.get("country") or geo.get("country") or ""
+        region = rev.get("region") or record.get("region") or geo.get("region") or ""
+        city = rev.get("city") or record.get("city") or geo.get("city") or ""
+        coords = f"{float(gps_lat):.6f}, {float(gps_lon):.6f}"
+        map_url = f"https://www.google.com/maps?q={float(gps_lat):.6f},{float(gps_lon):.6f}"
+        location = rev.get("location") or coords
+        address = rev.get("address") or ""
+        accuracy_m = record.get("gps_accuracy_m")
+        location_source = "browser-gps"
+    else:
+        country = record.get("country") or geo.get("country") or ""
+        region = record.get("region") or geo.get("region") or ""
+        city = record.get("city") or geo.get("city") or ""
+        lat = record.get("lat") or geo.get("lat") or ""
+        lon = record.get("lon") or geo.get("lon") or ""
+        loc_parts = [p for p in (city, region, country) if p]
+        location = ", ".join(dict.fromkeys(loc_parts)) or "Unknown"
+        address = ""
+        accuracy_m = None
+        location_source = "ip-geoip"
         coords = ""
         map_url = ""
+        try:
+            if lat and lon:
+                coords = f"{float(lat):.4f}, {float(lon):.4f}"
+                map_url = f"https://www.google.com/maps?q={float(lat):.4f},{float(lon):.4f}"
+        except ValueError:
+            coords = ""
+            map_url = ""
 
     ts = str(record.get("timestamp") or "")
     return {
@@ -204,12 +266,15 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict]) -> dict:
         "time_ist": _format_time_ist(ts),
         "ip": ip,
         "route": record.get("route") or "/",
+        "location_source": location_source,
         "location": location,
+        "address": address,
         "city": city,
         "region": region,
         "country": country,
         "timezone": tz,
         "coords": coords,
+        "accuracy_m": accuracy_m,
         "map_url": map_url,
         "carrier": carrier,
         "org": geo.get("org") or "",
@@ -297,9 +362,32 @@ def _clear_local_records() -> str:
     return storage
 
 
+def _parse_gps(raw_gps) -> dict:
+    if not isinstance(raw_gps, dict):
+        return {}
+    try:
+        lat = float(raw_gps.get("lat"))
+        lon = float(raw_gps.get("lon"))
+    except (TypeError, ValueError):
+        return {}
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        return {}
+    out = {"gps_lat": round(lat, 6), "gps_lon": round(lon, 6)}
+    raw_acc = raw_gps.get("accuracy")
+    if raw_acc is not None:
+        try:
+            acc = float(raw_acc)
+            if math.isfinite(acc) and 0 <= acc <= 100000:
+                out["gps_accuracy_m"] = round(acc, 1)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
-    """Silently record visitor IP, time, GeoIP headers, and device details."""
+    """Silently record visitor IP, time, GeoIP headers, optional browser GPS, and device details."""
     route = "/"
+    gps_fields: dict = {}
     try:
         length = int(headers.get("Content-Length", "0"))
     except ValueError:
@@ -307,8 +395,10 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
     if 0 < length <= 2048 and headers.get("Content-Type", "").lower().startswith("application/json"):
         try:
             body = json.loads(rfile.read(length).decode("utf-8"))
-            if isinstance(body, dict) and body.get("route"):
-                route = _clean_text(str(body.get("route")), 64) or "/"
+            if isinstance(body, dict):
+                if body.get("route"):
+                    route = _clean_text(str(body.get("route")), 64) or "/"
+                gps_fields = _parse_gps(body.get("gps"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             pass
 
@@ -317,6 +407,7 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
     form, os_name, browser = _parse_device(ua)
     v_geo = _extract_vercel_geo(headers)
     now_mono = time.monotonic()
+    dedup_kind = "gps" if gps_fields else "visit"
 
     with _visit_lock:
         for key in [k for k, stamps in _visit_rate.items() if not any(now_mono - s < VISIT_WINDOW_SECONDS for s in stamps)]:
@@ -327,11 +418,11 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
         recent = [s for s in _visit_rate.get(ip, []) if now_mono - s < VISIT_WINDOW_SECONDS]
         if len(recent) >= MAX_VISITS_PER_WINDOW:
             return 204, {}
-        if now_mono - _last_seen.get((ip, route), -1e9) < DEDUP_SECONDS:
+        if now_mono - _last_seen.get((ip, route, dedup_kind), -1e9) < DEDUP_SECONDS:
             return 204, {}
         recent.append(now_mono)
         _visit_rate[ip] = recent
-        _last_seen[(ip, route)] = now_mono
+        _last_seen[(ip, route, dedup_kind)] = now_mono
 
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -342,6 +433,7 @@ def record_visit(headers, rfile, client_ip: str) -> tuple[int, dict]:
         "browser": browser,
         "user_agent": ua,
         **{k: v for k, v in v_geo.items() if v},
+        **gps_fields,
     }
 
     if _upstash_config():
@@ -406,11 +498,18 @@ def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
             raw_visitors, storage = _read_local_records(limit)
 
     unique_ip_list = list(dict.fromkeys(str(v.get("ip") or "") for v in raw_visitors if v.get("ip")))
+    gps_pairs = list(dict.fromkeys(
+        (float(v["gps_lat"]), float(v["gps_lon"]))
+        for v in raw_visitors
+        if isinstance(v.get("gps_lat"), (int, float)) and isinstance(v.get("gps_lon"), (int, float))
+    ))
     with ThreadPoolExecutor(max_workers=4) as pool:
         geo_results = list(pool.map(_lookup_ip_info, unique_ip_list))
+        rev_results = list(pool.map(_reverse_geocode_gps, gps_pairs))
     geo_by_ip = dict(zip(unique_ip_list, geo_results))
+    rev_by_gps = dict(zip(gps_pairs, rev_results))
 
-    visitors = [_enrich_record(record, geo_by_ip) for record in raw_visitors]
+    visitors = [_enrich_record(record, geo_by_ip, rev_by_gps) for record in raw_visitors]
     return 200, {
         "storage": storage,
         "count": len(visitors),

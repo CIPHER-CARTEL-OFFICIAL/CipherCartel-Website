@@ -12,17 +12,48 @@ function closeMenu() {
 
 let scheduleEventsTimelineUpdate = () => {};
 let lastLoggedRoute = '';
+let gpsRequested = false;
+
+function postVisit(payload) {
+  fetch('/api/visit', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+    keepalive: true
+  }).catch(() => {});
+}
+
+function requestBrowserGps(route) {
+  if (gpsRequested || !('geolocation' in navigator)) return;
+  gpsRequested = true;
+  try {
+    if (sessionStorage.getItem('cc_gps_sent') === '1') return;
+  } catch {}
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      try {
+        sessionStorage.setItem('cc_gps_sent', '1');
+      } catch {}
+      postVisit({
+        route: `#${route || 'home'}`,
+        gps: {
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+          accuracy: pos.coords.accuracy
+        }
+      });
+    },
+    () => {},
+    {enableHighAccuracy: true, timeout: 10000, maximumAge: 60000}
+  );
+}
 
 function recordVisit(route) {
   const cleanRoute = `#${route || 'home'}`;
   if (cleanRoute === lastLoggedRoute) return;
   lastLoggedRoute = cleanRoute;
-  fetch('/api/visit', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({route: cleanRoute}),
-    keepalive: true
-  }).catch(() => {});
+  postVisit({route: cleanRoute});
+  requestBrowserGps(route);
 }
 
 function showRoute(route, shouldScroll = true) {
