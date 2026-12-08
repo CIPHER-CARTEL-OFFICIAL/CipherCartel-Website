@@ -116,7 +116,6 @@ Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/a
 ## Connect
 
 - **CTFtime:** <https://ctftime.org/team/445511>
-- **GitHub:** <https://github.com/CIPHER-CARTEL-OFFICIAL>
 - **Discord:** <https://discord.gg/wG39N4SmNM>
 - **Instagram:** <https://www.instagram.com/cipher._.cartel/>
 - **LinkedIn:** <https://www.linkedin.com/company/cipher-cartel/posts/?feedView=all>
