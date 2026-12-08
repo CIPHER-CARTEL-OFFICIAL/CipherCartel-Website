@@ -164,9 +164,9 @@ def _lookup_ip_info(ip_str: str) -> dict:
 
 
 def _reverse_geocode_gps(coords: tuple[float, float]) -> dict:
-    """Reverse-geocode browser GPS coordinates into town/city/district/state/address."""
+    """Reverse-geocode browser GPS coordinates into street/locality/city/state/address."""
     lat, lon = coords
-    key = (round(lat, 3), round(lon, 3))
+    key = (round(lat, 5), round(lon, 5))
     with _geo_lock:
         if key in _rev_geo_cache:
             return _rev_geo_cache[key]
@@ -174,23 +174,55 @@ def _reverse_geocode_gps(coords: tuple[float, float]) -> dict:
     result: dict = {}
     try:
         req = Request(
-            f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.6f}&lon={lon:.6f}&zoom=16",
+            f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.6f}&lon={lon:.6f}&zoom=18&addressdetails=1",
             headers={"User-Agent": "CipherCartelAdmin/1.0 (ciphercartelofficial@gmail.com)"},
         )
         with urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if isinstance(data, dict):
             addr = data.get("address") or {}
-            locality = addr.get("suburb") or addr.get("village") or addr.get("town") or addr.get("city") or ""
+            house_no = addr.get("house_number") or ""
+            place = (
+                addr.get("building")
+                or addr.get("amenity")
+                or addr.get("shop")
+                or addr.get("office")
+                or addr.get("tourism")
+                or addr.get("leisure")
+                or ""
+            )
+            road = (
+                addr.get("road")
+                or addr.get("pedestrian")
+                or addr.get("street")
+                or addr.get("footway")
+                or addr.get("residential")
+                or addr.get("path")
+                or ""
+            )
+            street_road = f"{house_no} {road}".strip() if house_no and road else road
+            street_parts = [p for p in (place, street_road or house_no) if p]
+            street = _clean_text(", ".join(dict.fromkeys(street_parts)), 140)
+            locality = (
+                addr.get("neighbourhood")
+                or addr.get("suburb")
+                or addr.get("village")
+                or addr.get("town")
+                or addr.get("city_district")
+                or addr.get("city")
+                or ""
+            )
+            city = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("suburb") or ""
             district = addr.get("state_district") or addr.get("county") or ""
             state = addr.get("state") or ""
             postcode = addr.get("postcode") or ""
             cc = str(addr.get("country_code") or "").upper()
-            parts = [p for p in (locality, district, state, postcode, cc) if p]
+            parts = [p for p in (street, locality, city or district, state, postcode, cc) if p]
             result = {
                 "location": ", ".join(dict.fromkeys(parts)),
-                "address": _clean_text(data.get("display_name") or "", 220),
-                "city": _clean_text(locality or district, 80),
+                "street": street,
+                "address": _clean_text(data.get("display_name") or ", ".join(dict.fromkeys(parts)), 280),
+                "city": _clean_text(city or locality or district, 80),
                 "region": _clean_text(state, 64),
                 "country": _clean_text(cc, 16),
             }
@@ -236,6 +268,7 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         coords = f"{float(gps_lat):.6f}, {float(gps_lon):.6f}"
         map_url = f"https://www.google.com/maps?q={float(gps_lat):.6f},{float(gps_lon):.6f}"
         location = rev.get("location") or coords
+        street = rev.get("street") or ""
         address = rev.get("address") or ""
         accuracy_m = record.get("gps_accuracy_m")
         location_source = "browser-gps"
@@ -247,6 +280,7 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         lon = record.get("lon") or geo.get("lon") or ""
         loc_parts = [p for p in (city, region, country) if p]
         location = ", ".join(dict.fromkeys(loc_parts)) or "Unknown"
+        street = ""
         address = ""
         accuracy_m = None
         location_source = "ip-geoip"
@@ -268,6 +302,7 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         "route": record.get("route") or "/",
         "location_source": location_source,
         "location": location,
+        "street": street,
         "address": address,
         "city": city,
         "region": region,

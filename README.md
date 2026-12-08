@@ -101,10 +101,10 @@ Visitor IPs, device info, ISP carrier, and optional browser GPS coordinates (whe
 ### Viewing & Clearing Logs (Admin Only)
 
 ```powershell
-# View latest 100 visitor entries (time, IP, location, carrier, device, route)
+# View latest 100 visitor entries (time, IP, street/address, coords, carrier, device, route)
 $res = Invoke-RestMethod -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors?limit=100" `
   -Headers @{ Authorization = "Bearer YOUR_CC_ADMIN_TOKEN" }
-$res.visitors | Format-Table time_ist, ip, location_source, location, address, carrier, device, route -AutoSize
+$res.visitors | Select-Object time_ist, ip, location_source, street, address, coords, accuracy_m, map_url, carrier, device, route | Format-List
 
 # Clear stored visitor logs
 Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors" `
