@@ -54,15 +54,15 @@ Open <http://127.0.0.1:8000/> in your browser.
 
 ## Contact Form Email Delivery
 
-The contact form posts to `/api/contact`, which forwards submissions to `ciphercartelofficial@gmail.com`. Before starting `server.py`, set these environment variables in your shell (never commit passwords or secrets):
+The contact form posts to `/api/contact`, which forwards submissions to `ciphercartelcollab@gmail.com`. Before starting `server.py`, set these environment variables in your shell (never commit passwords or secrets):
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `RESEND_API_KEY` | *(unset)* | Recommended on Vercel: Resend HTTPS API key (port `443`, avoids Gmail serverless SMTP blocks) |
-| `CC_RESEND_FROM` | `Cipher Cartel <onboarding@resend.dev>` | Sender address used with `RESEND_API_KEY` |
+| `CC_RESEND_FROM` | `Cipher Cartel <contact@mail.ciphercartel-team.in>` *(falls back to `onboarding@resend.dev` until domain verifies)* | Sender address used with `RESEND_API_KEY` |
 | `CC_SMTP_HOST` | `smtp.gmail.com` | SMTP server host (fallback when `RESEND_API_KEY` is unset) |
 | `CC_SMTP_PORT` | `465` | SMTP port (`465` for SSL, `587` for STARTTLS) |
-| `CC_SMTP_USER` | `ciphercartelofficial@gmail.com` | SMTP username |
+| `CC_SMTP_USER` | `ciphercartelcollab@gmail.com` | SMTP username |
 | `CC_SMTP_PASSWORD` | *(unset)* | Gmail app password (keep outside source control) |
 
 ### Windows PowerShell Example
@@ -70,7 +70,7 @@ The contact form posts to `/api/contact`, which forwards submissions to `cipherc
 ```powershell
 $env:CC_SMTP_HOST = "smtp.gmail.com"
 $env:CC_SMTP_PORT = "465"
-$env:CC_SMTP_USER = "ciphercartelofficial@gmail.com"
+$env:CC_SMTP_USER = "ciphercartelcollab@gmail.com"
 $appPassword = Read-Host "Gmail app password" -AsSecureString
 $env:CC_SMTP_PASSWORD = [System.Net.NetworkCredential]::new("", $appPassword).Password
 python server.py
@@ -124,4 +124,4 @@ Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/a
 - **Discord:** <https://discord.gg/wG39N4SmNM>
 - **Instagram:** <https://www.instagram.com/cipher._.cartel/>
 - **LinkedIn:** <https://www.linkedin.com/company/cipher-cartel/posts/?feedView=all>
-- **Email:** <mailto:ciphercartelofficial@gmail.com>
+- **Email:** <mailto:ciphercartelcollab@gmail.com>

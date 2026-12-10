@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler
 from threading import Lock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 
@@ -19,7 +20,9 @@ from api._visitors import _resolve_client_ip
 
 TEAM_ID = 445511
 CACHE_SECONDS = 300
-CONTACT_TO = "ciphercartelofficial@gmail.com"
+CONTACT_TO = "ciphercartelcollab@gmail.com"
+RESEND_CUSTOM_FROM = "Cipher Cartel <contact@mail.ciphercartel-team.in>"
+RESEND_FALLBACK_FROM = "Cipher Cartel <onboarding@resend.dev>"
 _CONTROL_CHARS_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _contact_lock = Lock()
@@ -184,7 +187,15 @@ def _run_smtp_with_fallback(action) -> None:
         raise last_exc
 
 
-def _send_via_resend(api_key: str, from_addr: str, to_addr: str, reply_email: str, subject: str, text_body: str) -> None:
+def _send_via_resend(
+    api_key: str,
+    from_addr: str,
+    to_addr: str,
+    reply_email: str,
+    subject: str,
+    text_body: str,
+    idempotency_key: str = "",
+) -> dict:
     payload = json.dumps({
         "from": from_addr,
         "to": [to_addr],
@@ -192,26 +203,51 @@ def _send_via_resend(api_key: str, from_addr: str, to_addr: str, reply_email: st
         "subject": subject,
         "text": text_body,
     }).encode("utf-8")
+    req_headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "CipherCartelContact/1.0",
+    }
+    if idempotency_key:
+        req_headers["Idempotency-Key"] = idempotency_key
     req = Request(
         "https://api.resend.com/emails",
         data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "CipherCartelContact/1.0",
-        },
+        headers=req_headers,
         method="POST",
     )
     with urlopen(req, timeout=10) as resp:
         if resp.status < 200 or resp.status >= 300:
             raise URLError(f"Resend returned HTTP {resp.status}")
+        try:
+            body = json.loads(resp.read().decode("utf-8"))
+            return body if isinstance(body, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
 
 def check_smtp_connection() -> dict:
     """Admin-only health check verifying configured contact delivery channels without sending."""
     resend_key = _clean_smtp_secret(os.environ.get("RESEND_API_KEY") or os.environ.get("CC_RESEND_API_KEY") or "")
     if resend_key:
-        return {"ok": True, "provider": "resend-https", "port": 443}
+        info = {"ok": True, "provider": "resend-https", "port": 443, "to": CONTACT_TO}
+        try:
+            req = Request(
+                "https://api.resend.com/domains",
+                headers={"Authorization": f"Bearer {resend_key}", "User-Agent": "CipherCartelContact/1.0"},
+            )
+            with urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            domains = data.get("data") if isinstance(data, dict) else None
+            if isinstance(domains, list):
+                match = next((d for d in domains if isinstance(d, dict) and d.get("name") == "mail.ciphercartel-team.in"), None)
+                info["domain"] = match.get("name") if match else None
+                info["domain_status"] = match.get("status") if match else "not_added"
+        except HTTPError as exc:
+            info["key_scope"] = "sending-only" if exc.code == 401 else f"http_{exc.code}"
+        except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+            pass
+        return info
     smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
     smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
@@ -282,9 +318,9 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         except ValueError:
             if log_fn:
                 log_fn("%s", "Invalid CC_SMTP_PORT configuration.")
-            return 503, {"error": "Email delivery is temporarily unavailable. Please email us directly at ciphercartelofficial@gmail.com."}
+            return 503, {"error": f"Email delivery is temporarily unavailable. Please email us directly at {CONTACT_TO}."}
         if not smtp_password:
-            return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
+            return 503, {"error": f"Email delivery is not configured on this server yet. Please email us directly at {CONTACT_TO}."}
 
     ip = _resolve_client_ip(headers, client_ip)
     now = time.monotonic()
@@ -309,14 +345,29 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
     text_body = f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}"
 
     if resend_key:
-        resend_from = os.environ.get("CC_RESEND_FROM", "Cipher Cartel <onboarding@resend.dev>").strip()
-        try:
-            _send_via_resend(resend_key, resend_from, CONTACT_TO, reply_email, subject, text_body)
-            return 200, {"ok": True}
-        except (URLError, TimeoutError, OSError, ValueError) as exc:
-            if log_fn:
-                log_fn("%s", f"Resend contact delivery failed ({type(exc).__name__}): {exc}")
-            if not smtp_password:
+        configured_from = os.environ.get("CC_RESEND_FROM", "").strip()
+        from_candidates = [configured_from] if configured_from else [RESEND_CUSTOM_FROM, RESEND_FALLBACK_FROM]
+        minute_bucket = int(time.time() // 60)
+        digest = hashlib.sha256(f"{name}|{reply_email}|{topic}|{message}|{minute_bucket}".encode("utf-8")).hexdigest()[:24]
+        for idx, candidate_from in enumerate(from_candidates):
+            idem_key = f"cc-contact-{digest}-{idx}"
+            try:
+                _send_via_resend(resend_key, candidate_from, CONTACT_TO, reply_email, subject, text_body, idempotency_key=idem_key)
+                return 200, {"ok": True}
+            except HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = _CONTROL_CHARS_RE.sub(" ", exc.read().decode("utf-8", errors="replace"))[:240]
+                except OSError:
+                    pass
+                if log_fn:
+                    log_fn("%s", f"Resend HTTP {exc.code} for {candidate_from}: {err_body}")
+                if idx == 0 and len(from_candidates) > 1 and exc.code in (403, 422):
+                    continue
+                return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+            except (URLError, TimeoutError, OSError, ValueError) as exc:
+                if log_fn:
+                    log_fn("%s", f"Resend contact delivery failed ({type(exc).__name__}): {exc}")
                 return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
 
     try:

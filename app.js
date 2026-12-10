@@ -408,7 +408,7 @@ document.querySelector('#contact-form')?.addEventListener('submit', async event 
     form.reset();
     status.textContent = 'Thanks — your message was sent to Cipher Cartel. We’ll reply to the email you provided.';
   } catch (error) {
-    status.textContent = error.message || 'We could not send your message. Please email ciphercartelofficial@gmail.com directly.';
+    status.textContent = error.message || 'We could not send your message. Please email ciphercartelcollab@gmail.com directly.';
   } finally {
     submit.disabled = false;
   }

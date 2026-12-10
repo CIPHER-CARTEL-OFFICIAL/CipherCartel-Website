@@ -229,7 +229,7 @@ def _reverse_geocode_gps(coords: tuple[float, float]) -> dict:
     try:
         req = Request(
             f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.6f}&lon={lon:.6f}&zoom=18&addressdetails=1",
-            headers={"User-Agent": "CipherCartelAdmin/1.0 (ciphercartelofficial@gmail.com)"},
+            headers={"User-Agent": "CipherCartelAdmin/1.0 (ciphercartelcollab@gmail.com)"},
         )
         with urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
