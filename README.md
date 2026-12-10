@@ -86,7 +86,7 @@ For **Vercel**, `/api/ctftime` (`api/ctftime.py`), `/api/contact` (`api/contact.
 
 ## Admin-Only Visitor IP Backend
 
-Visitor IPs, device info, and ISP carrier are logged silently by `api/_visitors.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails (browser GPS capture is currently turned off).
+Visitor IPs, IP-derived geographic coordinates (`latitude`, `longitude`, `coords`, `map_url`), device info, and ISP carrier are logged silently by `api/_visitors.py` via `POST /api/visit` and are **never** shown on the website or included in contact emails (no browser permissions or GPS prompts are used).
 
 ### Environment Variables
 | Variable | Required | Description |
@@ -101,10 +101,13 @@ Visitor IPs, device info, and ISP carrier are logged silently by `api/_visitors.
 ### Viewing & Clearing Logs (Admin Only)
 
 ```powershell
-# View latest 100 visitor entries (time, IP, street/address, coords, carrier, device, route)
+# View latest 100 visitor entries (time, IP, location, IP coordinates, carrier, device, route)
 $res = Invoke-RestMethod -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors?limit=100" `
   -Headers @{ Authorization = "Bearer YOUR_CC_ADMIN_TOKEN" }
-$res.visitors | Select-Object time_ist, ip, location_source, street, address, coords, accuracy_m, map_url, carrier, device, route | Format-List
+$res.visitors | Format-Table time_ist, ip, location, latitude, longitude, coords, carrier, device, route -AutoSize
+
+# Or view full details including Google Maps URL & postal code
+$res.visitors | Select-Object time_ist, ip, location_source, location, postal, latitude, longitude, coords, map_url, carrier, device, route | Format-List
 
 # Clear stored visitor logs
 Invoke-RestMethod -Method Delete -Uri "https://ciphercartel-website.vercel.app/api/admin/visitors" `

@@ -37,9 +37,40 @@ def _clean_text(value: str, limit: int) -> str:
     return _CONTROL_RE.sub(" ", str(value or "")).strip()[:limit]
 
 
+def _normalize_ip_candidate(raw: str) -> str:
+    candidate = raw.strip().strip('"').strip("'")
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1:candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        addr = ipaddress.ip_address(candidate)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(addr)
+    except ValueError:
+        return ""
+
+
 def _resolve_client_ip(headers, fallback_ip: str) -> str:
-    vercel_ip = (headers.get("X-Vercel-Forwarded-For") or headers.get("X-Real-IP") or "").split(",")[0].strip()
-    return _clean_text(vercel_ip or fallback_ip or "unknown", 64)
+    candidates: list[str] = []
+    for name in ("X-Vercel-Forwarded-For", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Forwarded-For"):
+        raw = headers.get(name, "")
+        if raw:
+            candidates.extend(part for part in raw.split(",") if part.strip())
+    if fallback_ip:
+        candidates.append(fallback_ip)
+
+    first_valid = ""
+    for raw_part in candidates:
+        normalized = _normalize_ip_candidate(raw_part)
+        if not normalized:
+            continue
+        if not first_valid:
+            first_valid = normalized
+        if _is_public_ip(normalized):
+            return _clean_text(normalized, 64)
+    return _clean_text(first_valid or fallback_ip or "unknown", 64)
 
 
 def _parse_device(ua: str) -> tuple[str, str, str]:
@@ -120,8 +151,15 @@ def _is_public_ip(ip_str: str) -> str | None:
     return str(addr)
 
 
+def _fetch_json(url: str, timeout: float = 3.0) -> dict | None:
+    req = Request(url, headers={"User-Agent": "CipherCartelAdmin/1.0"})
+    with urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data if isinstance(data, dict) else None
+
+
 def _lookup_ip_info(ip_str: str) -> dict:
-    """Lookup ISP/carrier and GeoIP for a validated public IP with bounded caching."""
+    """Lookup ISP/carrier and GeoIP coordinates for a validated public IP with bounded caching."""
     normalized = _is_public_ip(ip_str)
     if not normalized:
         return {"carrier": "Local / Private network", "city": "Localhost", "country": ""}
@@ -131,13 +169,8 @@ def _lookup_ip_info(ip_str: str) -> dict:
 
     info: dict = {}
     try:
-        req = Request(
-            f"https://ipwho.is/{normalized}",
-            headers={"User-Agent": "CipherCartelAdmin/1.0"},
-        )
-        with urlopen(req, timeout=3) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        if isinstance(data, dict) and data.get("success") is True:
+        data = _fetch_json(f"https://ipwho.is/{normalized}")
+        if data and data.get("success") is True:
             conn = data.get("connection") or {}
             tz = data.get("timezone") or {}
             asn = conn.get("asn")
@@ -145,6 +178,7 @@ def _lookup_ip_info(ip_str: str) -> dict:
                 "country": _clean_text(data.get("country_code") or data.get("country") or "", 32),
                 "region": _clean_text(data.get("region") or "", 64),
                 "city": _clean_text(data.get("city") or "", 80),
+                "postal": _clean_text(data.get("postal") or "", 24),
                 "timezone": _clean_text(tz.get("id") or "", 64),
                 "lat": _clean_text(str(data.get("latitude") or ""), 24),
                 "lon": _clean_text(str(data.get("longitude") or ""), 24),
@@ -154,6 +188,26 @@ def _lookup_ip_info(ip_str: str) -> dict:
             }
     except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
         info = {}
+
+    if not info.get("lat") or not info.get("lon"):
+        try:
+            fb = _fetch_json(f"https://ipapi.co/{normalized}/json/")
+            if fb and not fb.get("error"):
+                asn_val = str(fb.get("asn") or "").strip()
+                info = {
+                    "country": info.get("country") or _clean_text(fb.get("country_code") or fb.get("country") or "", 32),
+                    "region": info.get("region") or _clean_text(fb.get("region") or "", 64),
+                    "city": info.get("city") or _clean_text(fb.get("city") or "", 80),
+                    "postal": info.get("postal") or _clean_text(fb.get("postal") or "", 24),
+                    "timezone": info.get("timezone") or _clean_text(fb.get("timezone") or "", 64),
+                    "lat": _clean_text(str(fb.get("latitude") or ""), 24),
+                    "lon": _clean_text(str(fb.get("longitude") or ""), 24),
+                    "carrier": info.get("carrier") or _clean_text(fb.get("org") or "", 100),
+                    "org": info.get("org") or _clean_text(fb.get("org") or "", 100),
+                    "asn": info.get("asn") or _clean_text(asn_val if asn_val.upper().startswith("AS") else (f"AS{asn_val}" if asn_val else ""), 32),
+                }
+        except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+            pass
 
     if info:
         with _geo_lock:
@@ -265,8 +319,11 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         country = rev.get("country") or record.get("country") or geo.get("country") or ""
         region = rev.get("region") or record.get("region") or geo.get("region") or ""
         city = rev.get("city") or record.get("city") or geo.get("city") or ""
-        coords = f"{float(gps_lat):.6f}, {float(gps_lon):.6f}"
-        map_url = f"https://www.google.com/maps?q={float(gps_lat):.6f},{float(gps_lon):.6f}"
+        postal = geo.get("postal") or ""
+        latitude = round(float(gps_lat), 6)
+        longitude = round(float(gps_lon), 6)
+        coords = f"{latitude:.6f}, {longitude:.6f}"
+        map_url = f"https://www.google.com/maps?q={latitude:.6f},{longitude:.6f}"
         location = rev.get("location") or coords
         street = rev.get("street") or ""
         address = rev.get("address") or ""
@@ -276,6 +333,7 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         country = record.get("country") or geo.get("country") or ""
         region = record.get("region") or geo.get("region") or ""
         city = record.get("city") or geo.get("city") or ""
+        postal = record.get("postal") or geo.get("postal") or ""
         lat = record.get("lat") or geo.get("lat") or ""
         lon = record.get("lon") or geo.get("lon") or ""
         loc_parts = [p for p in (city, region, country) if p]
@@ -284,13 +342,22 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         address = ""
         accuracy_m = None
         location_source = "ip-geoip"
+        latitude = None
+        longitude = None
         coords = ""
         map_url = ""
         try:
             if lat and lon:
-                coords = f"{float(lat):.4f}, {float(lon):.4f}"
-                map_url = f"https://www.google.com/maps?q={float(lat):.4f},{float(lon):.4f}"
+                lat_f = float(lat)
+                lon_f = float(lon)
+                if math.isfinite(lat_f) and math.isfinite(lon_f):
+                    latitude = round(lat_f, 4)
+                    longitude = round(lon_f, 4)
+                    coords = f"{lat_f:.4f}, {lon_f:.4f}"
+                    map_url = f"https://www.google.com/maps?q={lat_f:.4f},{lon_f:.4f}"
         except ValueError:
+            latitude = None
+            longitude = None
             coords = ""
             map_url = ""
 
@@ -307,7 +374,10 @@ def _enrich_record(record: dict, geo_by_ip: dict[str, dict], rev_by_gps: dict[tu
         "city": city,
         "region": region,
         "country": country,
+        "postal": postal,
         "timezone": tz,
+        "latitude": latitude,
+        "longitude": longitude,
         "coords": coords,
         "accuracy_m": accuracy_m,
         "map_url": map_url,
