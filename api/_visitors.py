@@ -611,12 +611,16 @@ def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
     rev_by_gps = dict(zip(gps_pairs, rev_results))
 
     visitors = [_enrich_record(record, geo_by_ip, rev_by_gps) for record in raw_visitors]
-    return 200, {
+    result = {
         "storage": storage,
         "count": len(visitors),
         "unique_ips": len(unique_ip_list),
         "visitors": visitors,
     }
+    if query.get("check", [""])[0] == "smtp":
+        from api._core import check_smtp_connection
+        result["smtp_check"] = check_smtp_connection()
+    return 200, result
 
 
 def handle_admin_visitors_delete(headers) -> tuple[int, dict]:

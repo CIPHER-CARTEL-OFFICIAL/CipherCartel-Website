@@ -218,3 +218,9 @@ main,footer{position:relative;z-index:1}
 .results-strip{background:radial-gradient(ellipse at 75% 55%,rgba(65,59,130,.09),transparent 54%),rgba(8,8,12,.78)}
 .writeup-section,.team-section{background:rgba(8,8,12,.78)}
 .footer{background:rgba(7,7,10,.84)}
+
+/* Balanced 4-member Core team layout */
+.home-core-list{grid-template-columns:repeat(4,minmax(0,1fr))}
+.crew-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:900px){.home-core-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:580px){.home-core-list,.crew-grid{grid-template-columns:1fr}}

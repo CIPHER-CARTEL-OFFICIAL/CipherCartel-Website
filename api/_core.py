@@ -4,6 +4,7 @@ import json
 import os
 import re
 import smtplib
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -132,6 +133,82 @@ def _sanitize_header_field(value: str) -> str:
     return value
 
 
+def _clean_smtp_secret(raw: str) -> str:
+    val = str(raw or "").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1].strip()
+    return val
+
+
+def _smtp_connect_and_run(host: str, port: int, user: str, password: str, action) -> None:
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=8, context=ctx) as smtp:
+            smtp.login(user, password)
+            action(smtp)
+    else:
+        with smtplib.SMTP(host, port, timeout=8) as smtp:
+            smtp.ehlo()
+            smtp.starttls(context=ctx)
+            smtp.ehlo()
+            smtp.login(user, password)
+            action(smtp)
+
+
+def _run_smtp_with_fallback(action) -> None:
+    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
+    smtp_port = int(os.environ.get("CC_SMTP_PORT", "465").strip())
+
+    ports = [smtp_port] + ([587] if smtp_port == 465 else ([465] if smtp_port == 587 else []))
+    pw_candidates = [smtp_password]
+    if smtp_host.lower() == "smtp.gmail.com" and " " in smtp_password:
+        pw_candidates.append(smtp_password.replace(" ", ""))
+
+    last_exc: Exception | None = None
+    for idx, port in enumerate(ports):
+        for pw in pw_candidates:
+            try:
+                _smtp_connect_and_run(smtp_host, port, smtp_user, pw, action)
+                return
+            except smtplib.SMTPAuthenticationError as exc:
+                last_exc = exc
+                continue
+            except (OSError, smtplib.SMTPException, ValueError) as exc:
+                last_exc = exc
+                break
+        if isinstance(last_exc, smtplib.SMTPAuthenticationError) or idx == len(ports) - 1:
+            break
+    if last_exc is not None:
+        raise last_exc
+
+
+def check_smtp_connection() -> dict:
+    """Admin-only health check verifying SMTP login without sending an email."""
+    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
+    try:
+        smtp_port = int(os.environ.get("CC_SMTP_PORT", "465").strip())
+    except ValueError:
+        return {"ok": False, "host": smtp_host, "error_type": "ValueError", "detail": "Invalid CC_SMTP_PORT"}
+    if not smtp_password:
+        return {"ok": False, "host": smtp_host, "port": smtp_port, "error_type": "MissingPassword", "detail": "CC_SMTP_PASSWORD is empty"}
+    try:
+        _run_smtp_with_fallback(lambda smtp: smtp.noop())
+        return {"ok": True, "host": smtp_host, "port": smtp_port, "user": smtp_user}
+    except (OSError, smtplib.SMTPException, ValueError) as exc:
+        return {
+            "ok": False,
+            "host": smtp_host,
+            "port": smtp_port,
+            "user": smtp_user,
+            "error_type": type(exc).__name__,
+            "detail": _CONTROL_CHARS_RE.sub(" ", str(exc))[:240],
+        }
+
+
 def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple[int, dict]:
     """Validate and deliver a contact form submission via configured SMTP."""
     try:
@@ -170,12 +247,12 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
 
     smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
     smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
-    smtp_password = os.environ.get("CC_SMTP_PASSWORD", "")
+    smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
     try:
-        smtp_port = int(os.environ.get("CC_SMTP_PORT", "465"))
+        int(os.environ.get("CC_SMTP_PORT", "465").strip())
     except ValueError:
         if log_fn:
-            log_fn("Invalid CC_SMTP_PORT configuration.")
+            log_fn("%s", "Invalid CC_SMTP_PORT configuration.")
         return 503, {"error": "Email delivery is temporarily unavailable. Please email us directly at ciphercartelofficial@gmail.com."}
     if not smtp_password:
         return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
@@ -206,19 +283,9 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         mail["Reply-To"] = reply_email
         mail["Subject"] = f"Cipher Cartel contact — {topic}"
         mail.set_content(f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}")
-        if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as smtp:
-                smtp.login(smtp_user, smtp_password)
-                smtp.send_message(mail)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(smtp_user, smtp_password)
-                smtp.send_message(mail)
+        _run_smtp_with_fallback(lambda smtp: smtp.send_message(mail))
         return 200, {"ok": True}
-    except (OSError, smtplib.SMTPException, ValueError):
+    except (OSError, smtplib.SMTPException, ValueError) as exc:
         if log_fn:
-            log_fn("Contact email delivery failed.")
+            log_fn("%s", f"Contact email delivery failed ({type(exc).__name__}): {exc}")
         return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
