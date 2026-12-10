@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 
-from api._visitors import _resolve_client_ip
+from api._visitors import _resolve_client_ip, _upstash_config, _upstash_pipeline
 
 TEAM_ID = 445511
 CACHE_SECONDS = 300
@@ -226,11 +226,42 @@ def _send_via_resend(
             return {}
 
 
+def _save_last_contact_status(status_obj: dict) -> None:
+    if not _upstash_config():
+        return
+    try:
+        payload = json.dumps({
+            **status_obj,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }, separators=(",", ":"))
+        _upstash_pipeline([["SET", "cc:last_contact_status", payload, "EX", 86400]])
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError):
+        pass
+
+
+def _read_last_contact_status() -> dict | None:
+    if not _upstash_config():
+        return None
+    try:
+        res = _upstash_pipeline([["GET", "cc:last_contact_status"]])
+        raw = res[0].get("result") if res else None
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError):
+        pass
+    return None
+
+
 def check_smtp_connection() -> dict:
     """Admin-only health check verifying configured contact delivery channels without sending."""
     resend_key = _clean_smtp_secret(os.environ.get("RESEND_API_KEY") or os.environ.get("CC_RESEND_API_KEY") or "")
+    last_delivery = _read_last_contact_status()
     if resend_key:
         info = {"ok": True, "provider": "resend-https", "port": 443, "to": CONTACT_TO}
+        if last_delivery:
+            info["last_delivery"] = last_delivery
         try:
             req = Request(
                 "https://api.resend.com/domains",
@@ -351,24 +382,50 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         digest = hashlib.sha256(f"{name}|{reply_email}|{topic}|{message}|{minute_bucket}".encode("utf-8")).hexdigest()[:24]
         for idx, candidate_from in enumerate(from_candidates):
             idem_key = f"cc-contact-{digest}-{idx}"
-            try:
-                _send_via_resend(resend_key, candidate_from, CONTACT_TO, reply_email, subject, text_body, idempotency_key=idem_key)
-                return 200, {"ok": True}
-            except HTTPError as exc:
-                err_body = ""
+            for rate_attempt in range(2):
                 try:
-                    err_body = _CONTROL_CHARS_RE.sub(" ", exc.read().decode("utf-8", errors="replace"))[:240]
-                except OSError:
-                    pass
-                if log_fn:
-                    log_fn("%s", f"Resend HTTP {exc.code} for {candidate_from}: {err_body}")
-                if idx == 0 and len(from_candidates) > 1 and exc.code in (403, 422):
-                    continue
-                return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
-            except (URLError, TimeoutError, OSError, ValueError) as exc:
-                if log_fn:
-                    log_fn("%s", f"Resend contact delivery failed ({type(exc).__name__}): {exc}")
-                return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+                    resp_obj = _send_via_resend(resend_key, candidate_from, CONTACT_TO, reply_email, subject, text_body, idempotency_key=idem_key)
+                    _save_last_contact_status({
+                        "ok": True,
+                        "provider": "resend-https",
+                        "from": candidate_from,
+                        "email_id": str(resp_obj.get("id") or ""),
+                    })
+                    return 200, {"ok": True}
+                except HTTPError as exc:
+                    err_body = ""
+                    try:
+                        err_body = _CONTROL_CHARS_RE.sub(" ", exc.read().decode("utf-8", errors="replace"))[:240]
+                    except OSError:
+                        pass
+                    if exc.code == 429 and rate_attempt == 0:
+                        time.sleep(0.7)
+                        continue
+                    if log_fn:
+                        log_fn("%s", f"Resend HTTP {exc.code} for {candidate_from}: {err_body}")
+                    _save_last_contact_status({
+                        "ok": False,
+                        "provider": "resend-https",
+                        "from": candidate_from,
+                        "http_code": exc.code,
+                        "detail": err_body,
+                    })
+                    if idx == 0 and len(from_candidates) > 1 and exc.code in (403, 422):
+                        time.sleep(0.6)
+                        break
+                    return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+                except (URLError, TimeoutError, OSError, ValueError) as exc:
+                    if log_fn:
+                        log_fn("%s", f"Resend contact delivery failed ({type(exc).__name__}): {exc}")
+                    _save_last_contact_status({
+                        "ok": False,
+                        "provider": "resend-https",
+                        "from": candidate_from,
+                        "error_type": type(exc).__name__,
+                        "detail": _CONTROL_CHARS_RE.sub(" ", str(exc))[:240],
+                    })
+                    return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+        return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
 
     try:
         mail = EmailMessage()
