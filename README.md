@@ -58,8 +58,10 @@ The contact form posts to `/api/contact`, which forwards submissions to `cipherc
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `CC_SMTP_HOST` | `smtp.gmail.com` | SMTP server host |
-| `CC_SMTP_PORT` | `465` | SMTP port (`465` for SSL, otherwise STARTTLS) |
+| `RESEND_API_KEY` | *(unset)* | Recommended on Vercel: Resend HTTPS API key (port `443`, avoids Gmail serverless SMTP blocks) |
+| `CC_RESEND_FROM` | `Cipher Cartel <onboarding@resend.dev>` | Sender address used with `RESEND_API_KEY` |
+| `CC_SMTP_HOST` | `smtp.gmail.com` | SMTP server host (fallback when `RESEND_API_KEY` is unset) |
+| `CC_SMTP_PORT` | `465` | SMTP port (`465` for SSL, `587` for STARTTLS) |
 | `CC_SMTP_USER` | `ciphercartelofficial@gmail.com` | SMTP username |
 | `CC_SMTP_PASSWORD` | *(unset)* | Gmail app password (keep outside source control) |
 

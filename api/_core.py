@@ -184,8 +184,34 @@ def _run_smtp_with_fallback(action) -> None:
         raise last_exc
 
 
+def _send_via_resend(api_key: str, from_addr: str, to_addr: str, reply_email: str, subject: str, text_body: str) -> None:
+    payload = json.dumps({
+        "from": from_addr,
+        "to": [to_addr],
+        "reply_to": reply_email,
+        "subject": subject,
+        "text": text_body,
+    }).encode("utf-8")
+    req = Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "CipherCartelContact/1.0",
+        },
+        method="POST",
+    )
+    with urlopen(req, timeout=10) as resp:
+        if resp.status < 200 or resp.status >= 300:
+            raise URLError(f"Resend returned HTTP {resp.status}")
+
+
 def check_smtp_connection() -> dict:
-    """Admin-only health check verifying SMTP login without sending an email."""
+    """Admin-only health check verifying configured contact delivery channels without sending."""
+    resend_key = _clean_smtp_secret(os.environ.get("RESEND_API_KEY") or os.environ.get("CC_RESEND_API_KEY") or "")
+    if resend_key:
+        return {"ok": True, "provider": "resend-https", "port": 443}
     smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
     smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
@@ -197,10 +223,11 @@ def check_smtp_connection() -> dict:
         return {"ok": False, "host": smtp_host, "port": smtp_port, "error_type": "MissingPassword", "detail": "CC_SMTP_PASSWORD is empty"}
     try:
         _run_smtp_with_fallback(lambda smtp: smtp.noop())
-        return {"ok": True, "host": smtp_host, "port": smtp_port, "user": smtp_user}
+        return {"ok": True, "provider": "smtp", "host": smtp_host, "port": smtp_port, "user": smtp_user}
     except (OSError, smtplib.SMTPException, ValueError) as exc:
         return {
             "ok": False,
+            "provider": "smtp",
             "host": smtp_host,
             "port": smtp_port,
             "user": smtp_user,
@@ -210,7 +237,7 @@ def check_smtp_connection() -> dict:
 
 
 def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple[int, dict]:
-    """Validate and deliver a contact form submission via configured SMTP."""
+    """Validate and deliver a contact form submission via configured Resend HTTPS API or SMTP."""
     try:
         length = int(headers.get("Content-Length", "0"))
     except ValueError:
@@ -245,17 +272,19 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
     if not message or len(message) > 8000:
         return 400, {"error": "Write a message up to 8,000 characters."}
 
+    resend_key = _clean_smtp_secret(os.environ.get("RESEND_API_KEY") or os.environ.get("CC_RESEND_API_KEY") or "")
     smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
     smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
-    try:
-        int(os.environ.get("CC_SMTP_PORT", "465").strip())
-    except ValueError:
-        if log_fn:
-            log_fn("%s", "Invalid CC_SMTP_PORT configuration.")
-        return 503, {"error": "Email delivery is temporarily unavailable. Please email us directly at ciphercartelofficial@gmail.com."}
-    if not smtp_password:
-        return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
+    if not resend_key:
+        try:
+            int(os.environ.get("CC_SMTP_PORT", "465").strip())
+        except ValueError:
+            if log_fn:
+                log_fn("%s", "Invalid CC_SMTP_PORT configuration.")
+            return 503, {"error": "Email delivery is temporarily unavailable. Please email us directly at ciphercartelofficial@gmail.com."}
+        if not smtp_password:
+            return 503, {"error": "Email delivery is not configured on this server yet. Please email us directly at ciphercartelofficial@gmail.com."}
 
     ip = _resolve_client_ip(headers, client_ip)
     now = time.monotonic()
@@ -276,13 +305,27 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         recent.append(now)
         _contact_submissions[ip] = recent
 
+    subject = f"Cipher Cartel contact — {topic}"
+    text_body = f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}"
+
+    if resend_key:
+        resend_from = os.environ.get("CC_RESEND_FROM", "Cipher Cartel <onboarding@resend.dev>").strip()
+        try:
+            _send_via_resend(resend_key, resend_from, CONTACT_TO, reply_email, subject, text_body)
+            return 200, {"ok": True}
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            if log_fn:
+                log_fn("%s", f"Resend contact delivery failed ({type(exc).__name__}): {exc}")
+            if not smtp_password:
+                return 502, {"error": "We could not deliver your message just now. Please try again or email us directly."}
+
     try:
         mail = EmailMessage()
         mail["From"] = smtp_user
         mail["To"] = CONTACT_TO
         mail["Reply-To"] = reply_email
-        mail["Subject"] = f"Cipher Cartel contact — {topic}"
-        mail.set_content(f"Name: {name}\nReply email: {reply_email}\nTopic: {topic}\n\n{message}")
+        mail["Subject"] = subject
+        mail.set_content(text_body)
         _run_smtp_with_fallback(lambda smtp: smtp.send_message(mail))
         return 200, {"ok": True}
     except (OSError, smtplib.SMTPException, ValueError) as exc:
