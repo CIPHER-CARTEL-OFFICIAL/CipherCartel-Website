@@ -224,3 +224,18 @@ main,footer{position:relative;z-index:1}
 .crew-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:900px){.home-core-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px){.home-core-list,.crew-grid{grid-template-columns:1fr}}
+
+/* Collaborator section on Team page */
+.collaborator-group{padding-top:26px}
+.collaborator-group .roster-count{white-space:nowrap}
+.collaborator-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-width:790px}
+.collaborator-card{min-height:208px}
+.collaborator-logo-link{display:inline-flex;align-items:center;padding:7px 12px;border:1px solid rgba(139,140,246,.28);border-radius:10px;background:rgba(139,140,246,.06);transition:border-color .2s,background .2s}
+.collaborator-logo-link:hover{border-color:rgba(154,151,255,.65);background:rgba(139,140,246,.13)}
+.collaborator-logo{display:block;height:28px;width:auto;max-width:132px;object-fit:contain}
+.collaborator-website{display:inline-flex;align-items:center;gap:5px;margin:0 0 10px;color:var(--violet-2);font:10px/1.4 var(--mono);text-decoration:none;letter-spacing:.03em;transition:color .18s}
+.collaborator-website:hover{color:#fff;text-decoration:underline}
+.collaborator-founder{color:#d5d4e6;margin-bottom:14px}
+.collaborator-card>.tag{font:9px var(--mono)}
+.collaborator-card .crew-social-links{flex-wrap:wrap}
+@media(max-width:580px){.collaborator-grid{grid-template-columns:1fr}.collaborator-card{min-height:0}.collaborator-logo{height:24px;max-width:118px}}

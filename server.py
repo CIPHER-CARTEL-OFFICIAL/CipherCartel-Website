@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from api._core import handle_contact_request, handle_ctftime_query, send_json_response
 from api._visitors import handle_admin_visitors_delete, handle_admin_visitors_get, record_visit
 
-PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png", "/favicon.png", "/favicon.ico"})
+PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png", "/inferago-logo.png", "/favicon.png", "/favicon.ico"})
 
 
 class Handler(SimpleHTTPRequestHandler):
