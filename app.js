@@ -51,7 +51,7 @@ function showRoute(route, shouldScroll = true) {
   if (targetRoute === 'home') requestAnimationFrame(scheduleEventsTimelineUpdate);
   if (shouldScroll) {
     if (sectionRoute) requestAnimationFrame(() => document.querySelector('#events')?.scrollIntoView({behavior:'smooth',block:'start'}));
-    else window.scrollTo({top:0,behavior:'smooth'});
+    else window.scrollTo({top:0,behavior:'auto'});
   }
 }
 

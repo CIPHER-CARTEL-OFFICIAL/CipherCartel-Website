@@ -46,11 +46,23 @@ def get_team_results(year: int) -> dict:
 
     team = fetch_json(f"https://ctftime.org/api/v1/teams/{TEAM_ID}/")
     season = fetch_json(f"https://ctftime.org/api/v1/results/{year}/")
+    if not isinstance(team, dict) or not isinstance(season, dict):
+        raise ValueError("Unexpected CTFtime payload")
     rows = []
     for event_id, event in season.items():
-        scores = event.get("scores", [])
+        if not isinstance(event, dict):
+            continue
+        scores = event.get("scores") or []
+        if not isinstance(scores, list):
+            continue
         for score in scores:
-            if int(score.get("team_id", -1)) != TEAM_ID:
+            if not isinstance(score, dict):
+                continue
+            try:
+                score_team_id = int(score.get("team_id", -1))
+            except (TypeError, ValueError):
+                continue
+            if score_team_id != TEAM_ID:
                 continue
             rows.append({
                 "event_id": str(event_id),
@@ -64,7 +76,8 @@ def get_team_results(year: int) -> dict:
 
     def event_details(event_id: str) -> dict:
         try:
-            return fetch_json(f"https://ctftime.org/api/v1/events/{event_id}/")
+            data = fetch_json(f"https://ctftime.org/api/v1/events/{event_id}/")
+            return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
@@ -73,7 +86,8 @@ def get_team_results(year: int) -> dict:
     event_info = {str(info.get("id")): info for info in details if info.get("id") is not None}
     for row in rows:
         info = event_info.get(row["event_id"], {})
-        row["participants"] = int(info.get("participants") or row["participants"] or 0)
+        reported_participants = int(info.get("participants") or 0)
+        row["participants"] = max(reported_participants, row["participants"], row["place"])
         row["onsite"] = info.get("onsite")
     rows.sort(key=lambda row: (row["place"] or 10**9, row["title"].casefold()))
     payload = {
@@ -159,10 +173,10 @@ def _smtp_connect_and_run(host: str, port: int, user: str, password: str, action
 
 
 def _run_smtp_with_fallback(action) -> None:
-    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
-    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_host = (os.environ.get("CC_SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_user = (os.environ.get("CC_SMTP_USER") or CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
-    smtp_port = int(os.environ.get("CC_SMTP_PORT", "465").strip())
+    smtp_port = int((os.environ.get("CC_SMTP_PORT") or "465").strip())
 
     ports = [smtp_port] + ([587] if smtp_port == 465 else ([465] if smtp_port == 587 else []))
     pw_candidates = [smtp_password]
@@ -244,12 +258,12 @@ def _read_last_contact_status() -> dict | None:
         return None
     try:
         res = _upstash_pipeline([["GET", "cc:last_contact_status"]])
-        raw = res[0].get("result") if res else None
+        raw = res[0].get("result") if isinstance(res, list) and res and isinstance(res[0], dict) else None
         if raw:
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 return parsed
-    except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError):
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError, TypeError, AttributeError):
         pass
     return None
 
@@ -279,11 +293,11 @@ def check_smtp_connection() -> dict:
         except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
             pass
         return info
-    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
-    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_host = (os.environ.get("CC_SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_user = (os.environ.get("CC_SMTP_USER") or CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
     try:
-        smtp_port = int(os.environ.get("CC_SMTP_PORT", "465").strip())
+        smtp_port = int((os.environ.get("CC_SMTP_PORT") or "465").strip())
     except ValueError:
         return {"ok": False, "host": smtp_host, "error_type": "ValueError", "detail": "Invalid CC_SMTP_PORT"}
     if not smtp_password:
@@ -340,12 +354,12 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
         return 400, {"error": "Write a message up to 8,000 characters."}
 
     resend_key = _clean_smtp_secret(os.environ.get("RESEND_API_KEY") or os.environ.get("CC_RESEND_API_KEY") or "")
-    smtp_host = os.environ.get("CC_SMTP_HOST", "smtp.gmail.com").strip()
-    smtp_user = os.environ.get("CC_SMTP_USER", CONTACT_TO).strip()
+    smtp_host = (os.environ.get("CC_SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_user = (os.environ.get("CC_SMTP_USER") or CONTACT_TO).strip()
     smtp_password = _clean_smtp_secret(os.environ.get("CC_SMTP_PASSWORD", ""))
     if not resend_key:
         try:
-            int(os.environ.get("CC_SMTP_PORT", "465").strip())
+            int((os.environ.get("CC_SMTP_PORT") or "465").strip())
         except ValueError:
             if log_fn:
                 log_fn("%s", "Invalid CC_SMTP_PORT configuration.")
@@ -399,7 +413,14 @@ def handle_contact_request(headers, rfile, client_ip: str, log_fn=None) -> tuple
                     except OSError:
                         pass
                     if exc.code == 429 and rate_attempt == 0:
-                        time.sleep(0.7)
+                        retry_after = 0.7
+                        raw_retry = exc.headers.get("Retry-After") if exc.headers else None
+                        if raw_retry:
+                            try:
+                                retry_after = max(0.7, min(2.5, float(raw_retry)))
+                            except ValueError:
+                                pass
+                        time.sleep(retry_after)
                         continue
                     if log_fn:
                         log_fn("%s", f"Resend HTTP {exc.code} for {candidate_from}: {err_body}")

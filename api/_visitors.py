@@ -583,7 +583,9 @@ def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
     if _upstash_config():
         try:
             res = _upstash_pipeline([["LRANGE", "cc:visitors", 0, limit - 1]])
-            raw_items = res[0].get("result") or []
+            raw_items = res[0].get("result") if isinstance(res, list) and res and isinstance(res[0], dict) else []
+            if not isinstance(raw_items, list):
+                raw_items = []
             for raw in raw_items:
                 try:
                     item = json.loads(raw)
@@ -592,7 +594,7 @@ def handle_admin_visitors_get(headers, query_string: str) -> tuple[int, dict]:
                 except (TypeError, json.JSONDecodeError):
                     continue
             storage = "upstash-redis"
-        except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError):
+        except (URLError, TimeoutError, json.JSONDecodeError, OSError, IndexError, KeyError, TypeError, AttributeError):
             return 502, {"error": "Could not read visitor store."}
     else:
         with _visit_lock:
