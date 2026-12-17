@@ -1,0 +1,4 @@
+Contact: mailto:ciphercartelcollab@gmail.com
+Expires: 2027-12-17T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://www.ciphercartel-team.in/.well-known/security.txt

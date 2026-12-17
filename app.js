@@ -379,19 +379,90 @@ if (resultsTable) {
   window.addEventListener('focus', refreshCtfIfStale);
 }
 
+const CONTACT_EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const CONTACT_RATE_KEY = 'cc_contact_submissions';
+const CONTACT_WINDOW_MS = 10 * 60 * 1000;
+const CONTACT_MAX_PER_WINDOW = 5;
+const CONTACT_COOLDOWN_MS = 15 * 1000;
+let contactSubmissionTimes = [];
+try {
+  const savedTimes = JSON.parse(sessionStorage.getItem(CONTACT_RATE_KEY) || '[]');
+  if (Array.isArray(savedTimes)) {
+    contactSubmissionTimes = savedTimes.filter(ts => typeof ts === 'number' && Number.isFinite(ts));
+  }
+} catch {}
+
+function stripEmailHeaderChars(value) {
+  return String(value || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
+function getRecentContactTimestamps(now = Date.now()) {
+  contactSubmissionTimes = contactSubmissionTimes.filter(ts => now - ts < CONTACT_WINDOW_MS);
+  return contactSubmissionTimes;
+}
+
+function recordContactTimestamp(now = Date.now()) {
+  const recent = getRecentContactTimestamps(now);
+  recent.push(now);
+  contactSubmissionTimes = recent;
+  try {
+    sessionStorage.setItem(CONTACT_RATE_KEY, JSON.stringify(recent));
+  } catch {}
+}
+
 document.querySelector('#contact-form')?.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const status = form.querySelector('.form-status');
   const submit = form.querySelector('[type="submit"]');
   const fields = new FormData(form);
-  const payload = {
-    name: String(fields.get('name') || '').trim(),
-    email: String(fields.get('email') || '').trim(),
-    topic: String(fields.get('topic') || 'Joining the team').trim(),
-    message: String(fields.get('message') || '').trim(),
-    website: String(fields.get('website') || '').trim()
-  };
+
+  const rawName = String(fields.get('name') || '');
+  const rawEmail = String(fields.get('email') || '');
+  const rawTopic = String(fields.get('topic') || '');
+  if (/[\r\n\u0000-\u001f\u007f]/.test(rawName) || /[\r\n\u0000-\u001f\u007f]/.test(rawEmail) || /[\r\n\u0000-\u001f\u007f]/.test(rawTopic)) {
+    status.textContent = 'Invalid characters in name, email, or topic.';
+    return;
+  }
+
+  const name = stripEmailHeaderChars(rawName);
+  const email = stripEmailHeaderChars(rawEmail);
+  const allowedTopics = new Set([...(form.querySelector('select[name="topic"]')?.options || [])].map(opt => stripEmailHeaderChars(opt.value || opt.textContent)));
+  const topic = stripEmailHeaderChars(rawTopic || 'Joining the team');
+  const message = String(fields.get('message') || '').replace(/\u0000/g, '').trim();
+  const website = stripEmailHeaderChars(fields.get('website') || '');
+
+  if (!name || name.length > 100) {
+    status.textContent = 'Enter a name up to 100 characters.';
+    return;
+  }
+  if (!email || email.length > 254 || !CONTACT_EMAIL_RE.test(email)) {
+    status.textContent = 'Enter a valid reply email address.';
+    return;
+  }
+  if (!topic || topic.length > 80 || (allowedTopics.size > 0 && !allowedTopics.has(topic))) {
+    status.textContent = 'Choose a valid message topic.';
+    return;
+  }
+  if (!message || message.length > 8000) {
+    status.textContent = 'Write a message up to 8,000 characters.';
+    return;
+  }
+
+  const now = Date.now();
+  const recent = getRecentContactTimestamps(now);
+  if (recent.length >= CONTACT_MAX_PER_WINDOW) {
+    status.textContent = 'Too many messages sent recently. Please wait a few minutes before trying again.';
+    return;
+  }
+  const lastSubmitted = recent[recent.length - 1] || 0;
+  if (lastSubmitted && now - lastSubmitted < CONTACT_COOLDOWN_MS) {
+    const waitSeconds = Math.ceil((CONTACT_COOLDOWN_MS - (now - lastSubmitted)) / 1000);
+    status.textContent = `Please wait ${waitSeconds}s before sending another message.`;
+    return;
+  }
+
+  const payload = {name, email, topic, message, website};
   submit.disabled = true;
   status.textContent = 'Sending your message…';
   try {
@@ -405,6 +476,7 @@ document.querySelector('#contact-form')?.addEventListener('submit', async event 
       result = await response.json();
     } catch {}
     if (!response.ok) throw new Error(result.error || 'Message could not be sent.');
+    recordContactTimestamp(Date.now());
     form.reset();
     status.textContent = 'Thanks — your message was sent to Cipher Cartel. We’ll reply to the email you provided.';
   } catch (error) {

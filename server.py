@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from api._core import handle_contact_request, handle_ctftime_query, send_json_response
 from api._visitors import handle_admin_visitors_delete, handle_admin_visitors_get, record_visit
 
-PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png", "/inferago-logo.png", "/favicon.png", "/favicon.ico"})
+PUBLIC_PATHS = frozenset({"/", "/index.html", "/styles.css", "/app.js", "/cipher-cartel-logo.png", "/inferago-logo.png", "/favicon.png", "/favicon.ico", "/.well-known/security.txt"})
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -17,8 +17,12 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         if not urlparse(self.path).path.startswith("/api/"):
             self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        )
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         super().end_headers()
